@@ -85,7 +85,7 @@ public partial class App : Application
         }
     }
 
-    private static void LogError(string context, Exception ex)
+    internal static void LogError(string context, Exception ex)
     {
         try
         {

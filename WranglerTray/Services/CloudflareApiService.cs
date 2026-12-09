@@ -96,31 +96,44 @@ public class CloudflareApiService
     /// </summary>
     private async Task<HttpResponseMessage> SendWithRetryAsync(string path)
     {
-        var response = await SendOnceAsync(path);
+        var token = await _authService.GetAccessTokenAsync();
+        if (token == null)
+            throw new InvalidOperationException("Cloudflare login is required. Sign in again in Settings.");
+
+        var response = await SendOnceAsync(path, token);
         if (response.StatusCode != HttpStatusCode.Unauthorized)
             return response;
 
         if (_authService.AuthMode == AuthMode.WranglerLogin)
         {
-            response.Dispose();
-            if (await _authService.ForceRefreshTokenAsync())
+            string? fresh;
+            try
             {
-                response = await SendOnceAsync(path);
+                fresh = await _authService.GetAccessTokenAsync(rejectedToken: token);
+            }
+            catch
+            {
+                response.Dispose();
+                throw;
+            }
+            if (fresh != null)
+            {
+                response.Dispose();
+                token = fresh;
+                response = await SendOnceAsync(path, token);
                 if (response.StatusCode != HttpStatusCode.Unauthorized)
                     return response;
             }
-            _authService.MarkAuthLost();
         }
 
+        _authService.MarkAuthLost(token);
         return response;
     }
 
-    private async Task<HttpResponseMessage> SendOnceAsync(string path)
+    private async Task<HttpResponseMessage> SendOnceAsync(string path, string token)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, path);
-        var token = _authService.GetAccessToken();
-        if (token != null)
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return await _httpClient.SendAsync(request);
     }
 }

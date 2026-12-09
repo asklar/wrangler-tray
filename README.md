@@ -48,6 +48,28 @@ If using an API token, create one at [dash.cloudflare.com/profile/api-tokens](ht
 - `Account` → `Workers Scripts` → `Read`
 - `Account` → `Cloudflare Pages` → `Read`
 
+## Authentication Lifecycle
+
+Deployment requests read Wrangler's local credentials and expiration time without
+starting a process. Startup does not invoke Wrangler to restore a session.
+The app runs a non-interactive `wrangler whoami` only when the access token has
+actually expired or a Cloudflare API request returns HTTP 401. Wrangler remains
+responsible for renewing and storing its own OAuth credentials; `wrangler login`
+only runs when you click "Login with Wrangler".
+
+Concurrent requests share renewal work. Each renewal has a 30-second timeout;
+temporary failures retry after 1, 2, 4, 8, then at most every 15 minutes instead
+of launching Wrangler on every deployment poll. Network or CLI failures are
+reported without treating them as a logout. Credentials updated by another
+Wrangler process are picked up on the next request.
+
+Deleted or cleared credentials, an expired token without a refresh token, an
+explicit Wrangler login-required error (including `invalid_grant`), or a token
+still rejected after renewal require signing in again in Settings.
+API tokens are not automatically renewed; an HTTP
+401 requires a replacement token. HTTP 403 (insufficient permissions) does not
+trigger renewal or logout.
+
 ## Architecture
 
 ```
@@ -94,7 +116,7 @@ API client, deployment monitor, and notification services with two reusable fake
 
 The harness records outbound requests, monitor errors, and actual toast XML
 instead of displaying desktop notifications. Its manual clock controls token
-expiry decisions; call `PollAsync` explicitly rather than starting
+expiry and renewal backoff; call `PollAsync` explicitly rather than starting
 the real polling timer. For example:
 
 ```csharp
@@ -114,8 +136,8 @@ race scenarios without sleeps.
 These are service-level integration tests, not WPF UI automation or an emulator
 of all Cloudflare behavior. They do not execute the real CLI process runner,
 exercise browser OAuth, or establish that the fixtures match future API changes.
-Authentication lifecycle fixes and the monitoring issues identified in the
-codebase review remain separate work; adding this harness does not fix them.
+The existing monitoring issues identified in the codebase review remain separate
+work; adding this harness does not fix them.
 
 ## Releasing
 
