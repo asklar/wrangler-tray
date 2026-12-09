@@ -59,26 +59,36 @@ public partial class DeploymentListViewModel : ObservableObject
         _saveSettings = saveSettings;
         _settings = settings;
         IsAuthenticated = authService.IsAuthenticated;
+        IsLoading = monitorService.IsPolling;
 
         monitorService.DeploymentsUpdated += (_, deployments) =>
         {
             dispatch(() =>
             {
+                if (!ReferenceEquals(deployments, monitorService.CurrentDeployments)) return;
                 UpdateDeployments(deployments);
                 LastCheckedText = monitorService.LastChecked?.ToLocalTime().ToString("HH:mm:ss") ?? "Never";
-                ErrorMessage = null;
+                ErrorMessage = monitorService.LastError;
             });
         };
 
-        monitorService.PollingStateChanged += (_, isPolling) =>
+        monitorService.PollingStateChanged += (_, _) =>
         {
-            dispatch(() => IsLoading = isPolling);
+            dispatch(() => IsLoading = monitorService.IsPolling);
         };
 
-        monitorService.ErrorOccurred += (_, error) =>
+        monitorService.ErrorOccurred += (_, _) =>
         {
-            dispatch(() => ErrorMessage = error);
+            dispatch(() => ErrorMessage = monitorService.LastError);
         };
+
+        monitorService.MonitoringReset += (_, _) => dispatch(() =>
+        {
+            UpdateDeployments(monitorService.CurrentDeployments);
+            LastCheckedText = monitorService.LastChecked?.ToLocalTime().ToString("HH:mm:ss") ?? "Never";
+            ErrorMessage = monitorService.LastError;
+            IsLoading = monitorService.IsPolling;
+        });
 
         authService.AuthStateChanged += (_, _) =>
         {
@@ -92,6 +102,7 @@ public partial class DeploymentListViewModel : ObservableObject
             UpdateDeployments(monitorService.CurrentDeployments);
             LastCheckedText = monitorService.LastChecked?.ToLocalTime().ToString("HH:mm:ss") ?? "Never";
         }
+        ErrorMessage = monitorService.LastError;
     }
 
     private void UpdateDeployments(List<Deployment> deployments)

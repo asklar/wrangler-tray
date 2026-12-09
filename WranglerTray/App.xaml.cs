@@ -113,24 +113,22 @@ public partial class App : Application
                 ShowDeploymentList();
         };
 
-        // Update icon based on monitor state
-        _monitorService.PollingStateChanged += (_, isPolling) =>
+        void RefreshTrayStatus()
         {
             Dispatcher.Invoke(() =>
             {
                 if (_trayIcon != null)
-                    _trayIcon.Text = isPolling ? "Wrangler Tray — Checking..." : "Wrangler Tray";
+                {
+                    var error = _monitorService.LastError;
+                    _trayIcon.Text = _monitorService.IsPolling ? "Wrangler Tray — Checking..."
+                        : error == null ? "Wrangler Tray"
+                        : $"Wrangler Tray — Error: {error[..Math.Min(error.Length, 50)]}";
+                }
             });
-        };
+        }
 
-        _monitorService.ErrorOccurred += (_, error) =>
-        {
-            Dispatcher.Invoke(() =>
-            {
-                if (_trayIcon != null)
-                    _trayIcon.Text = $"Wrangler Tray — Error: {error[..Math.Min(error.Length, 50)]}";
-            });
-        };
+        _monitorService.PollingStateChanged += (_, _) => RefreshTrayStatus();
+        _monitorService.ErrorOccurred += (_, _) => RefreshTrayStatus();
     }
 
     private Forms.ContextMenuStrip CreateContextMenu()

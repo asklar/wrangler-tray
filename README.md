@@ -133,13 +133,14 @@ test server-side rejection and rotation. `OnLogin`/`OnRefresh` control custom
 auth outcomes; `PauseNextRequest` provides an explicit start/release barrier for
 race scenarios without sleeps.
 
-`MonitoringRegressionTests` also exercises the real deployment-list view model
+The monitoring tests also exercise the real deployment-list view model
 on a test-only STA dispatcher. Its injected settings-save callback rejects writes;
 the tests never construct `WranglerTray.App` or show windows. Paused HTTP responses
 make logout, Stop, and account-switch races reproducible without sleeps.
 
-The monitoring regressions assert desired behavior and intentionally expose
-failures in the current product. Run them separately from the existing controls:
+The monitoring regressions cover last-good history during partial failures,
+independent project recovery, notification preferences, and invalidated polls.
+Run them separately from the original authentication/API controls if needed:
 
 ```powershell
 dotnet test .\WranglerTray.Tests\WranglerTray.Tests.csproj --filter "Category!=MonitoringRegression"
@@ -149,8 +150,58 @@ dotnet test .\WranglerTray.Tests\WranglerTray.Tests.csproj --filter "Category=Mo
 These are integration tests, not WPF UI automation or an emulator
 of all Cloudflare behavior. They do not execute the real CLI process runner,
 exercise browser OAuth, or establish that the fixtures match future API changes.
-The existing monitoring issues identified in the codebase review remain separate
-work; adding this harness does not fix them.
+Successful scopes update even when another project fails. Failed scopes keep their
+last-good rows, and the error remains visible until a poll completes without
+errors. Changing accounts or authentication sessions discards the old monitoring
+baseline; the new account's first load is quiet. A successful empty first load
+still establishes a baseline, so later deployments can notify normally.
+
+## Manual App Smoke Test
+
+The offline suite verifies service and view-model behavior. Use this checklist
+for the real Wrangler CLI/browser, Cloudflare account permissions, WPF/tray UI,
+settings persistence, and Windows toast delivery. The candidate uses your normal
+per-user settings and credentials; use non-production Workers/Pages projects for
+test deployments.
+
+1. **Start only the candidate.** Exit the installed app using its tray **Exit**
+   command, not just by closing Settings. From the candidate checkout run
+   `dotnet run --project .\WranglerTray\WranglerTray.csproj --configuration Release`.
+   Confirm one tray icon appears; the single-instance guard must not leave the
+   installed app running instead of the candidate.
+2. **Check real authentication.** Open Settings and confirm the restored identity
+   and account list. To exercise browser OAuth, explicitly log out and choose
+   **Login with Wrangler**; expect the browser only after that action. If API-token
+   login is part of your usage, also test a token with the read permissions above.
+3. **Check ordinary polling.** Select an account, open the deployment list, and
+   refresh. Verify familiar Workers/Pages rows, project filters, skipped-build
+   filtering, dashboard links, and an advancing last-checked time. The first
+   successful load must not replay old deployment notifications.
+4. **Check a real Pages build.** After that initial load, enable success/failure
+   notifications and leave new-deployment notifications off. Trigger a build in
+   a test Pages project. Verify its active/terminal status and exactly one
+   completion toast, including after several more refreshes. If practical, repeat
+   with an intentionally failed test build. Check Windows notification settings
+   and Notification Center if no toast is visible; the offline toast capture
+   cannot verify operating-system delivery.
+5. **Check a transient outage.** When safe, briefly disconnect networking and
+   refresh. Expect an error in the deployment list and tray tooltip, with
+   last-good rows retained rather than a misleading empty list. Reconnect and
+   refresh (or wait for automatic polling): current data should return, the error
+   should clear after all scopes recover, and monitoring should resume without
+   another browser login. A deployment that completed during the outage should
+   notify once, not on every subsequent poll.
+6. **Check session boundaries.** While a refresh is running, switch accounts or
+   log out. Old rows should clear immediately, and the old refresh must not bring
+   them back or issue completion toasts. Sign in/select the intended account and
+   confirm a quiet initial load followed by normal updates. If responses finish
+   too quickly to overlap the actions, record that the manual race was not
+   exercised; the offline tests use explicit response barriers for this case.
+7. **Check normal desktop use and restart.** Open/hide the deployment flyout,
+   navigate to Settings, change the polling interval and notification preferences,
+   and confirm the app remains responsive. Exit from the tray, relaunch the same
+   candidate, and verify saved preferences/authentication, a single tray icon,
+   normal polling, and no historical-notification burst.
 
 ## Releasing
 

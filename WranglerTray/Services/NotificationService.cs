@@ -54,6 +54,11 @@ public class NotificationService
 
     public void NotifyNewDeployment(Deployment deployment)
     {
+        if (deployment.Status is DeploymentStatus.Success or DeploymentStatus.Failure)
+        {
+            NotifyDeploymentChanged(deployment, DeploymentStatus.Unknown);
+            return;
+        }
         if (!_settings.NotifyOnNewDeployment) return;
 
         var typeBadge = deployment.Type == DeploymentType.Worker ? "⚡ Worker" : "📄 Pages";
