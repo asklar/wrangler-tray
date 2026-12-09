@@ -195,6 +195,22 @@
             <TextBlock Style="{StaticResource SectionHeader}" Text="🚀 Startup"/>
             <CheckBox Content="Start with Windows" IsChecked="{Binding StartWithWindows}"
                       Foreground="#cdd6f4" Margin="0,4"/>
+
+            <StackPanel x:Name="UpdatesSection" DataContext="{Binding Updates}">
+                <TextBlock Style="{StaticResource SectionHeader}" Text="App updates"/>
+                <TextBlock Style="{StaticResource Label}">
+                    <Run Text="Installed version: "/><Run Text="{Binding CurrentVersion, Mode=OneWay}"/>
+                </TextBlock>
+                <TextBlock Text="{Binding Status}" Foreground="#a6adc8" TextWrapping="Wrap"
+                           Margin="0,4,0,8" AutomationProperties.LiveSetting="Polite"/>
+                <WrapPanel>
+                    <Button Content="Check for updates" Command="{Binding CheckCommand}"
+                            Style="{StaticResource ActionButton}" Margin="0,0,8,8"/>
+                    <Button Content="Install and restart" Command="{Binding InstallCommand}"
+                            Visibility="{Binding UpdateAvailable, Converter={StaticResource BoolToVis}}"
+                            Style="{StaticResource ActionButton}" Margin="0,0,0,8"/>
+                </WrapPanel>
+            </StackPanel>
         </StackPanel>
     </ScrollViewer>
 </Window>

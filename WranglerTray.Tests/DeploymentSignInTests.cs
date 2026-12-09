@@ -51,8 +51,10 @@ public sealed class DeploymentSignInTests
             app.Cloudflare.AcceptToken(app.OAuth.LoginAccessToken);
             int saves = 0;
             int settingsRequests = 0;
+            int signInCompletions = 0;
             using var vm = new DeploymentListViewModel(app.Monitor, app.Auth, app.Settings, dispatch, _ => saves++);
             vm.OpenSettingsRequested += (_, _) => settingsRequests++;
+            vm.SignInCompleted += (_, _) => signInCompletions++;
             var window = new DeploymentListWindow(vm);
             try
             {
@@ -81,6 +83,7 @@ public sealed class DeploymentSignInTests
                 Assert.Equal(1, saves);
                 Assert.Equal(0, settingsRequests);
                 Assert.Equal(1, app.OAuth.LoginCalls);
+                Assert.Equal(1, signInCompletions);
                 Assert.Equal(2, vm.Deployments.Count);
                 Assert.Equal(Visibility.Collapsed, panel.Visibility);
                 Assert.Equal(Visibility.Visible, list.Visibility);
@@ -91,6 +94,7 @@ public sealed class DeploymentSignInTests
                 Assert.Equal(Visibility.Visible, panel.Visibility);
                 Assert.Equal(Visibility.Collapsed, list.Visibility);
                 Assert.True(button.Command.CanExecute(null));
+                Assert.Equal(1, signInCompletions);
             }
             finally
             {
@@ -105,7 +109,9 @@ public sealed class DeploymentSignInTests
             using var app = new AppTestHarness(loggedIn: false);
             app.OAuth.OnAuthorize = (_, _, _) => throw new InvalidOperationException("The sign-in connection is unavailable.");
             int saves = 0;
+            int signInCompletions = 0;
             using var vm = new DeploymentListViewModel(app.Monitor, app.Auth, app.Settings, dispatch, _ => saves++);
+            vm.SignInCompleted += (_, _) => signInCompletions++;
             await vm.SignInCommand.ExecuteAsync(null);
             Assert.Contains("The sign-in connection is unavailable", vm.SignInError);
             Assert.False(vm.IsAuthenticated);
@@ -113,6 +119,7 @@ public sealed class DeploymentSignInTests
             Assert.True(vm.SignInCommand.CanExecute(null));
             Assert.Equal(0, saves);
             Assert.Empty(app.Cloudflare.Requests);
+            Assert.Equal(0, signInCompletions);
         });
 
     [Theory]
@@ -131,6 +138,8 @@ public sealed class DeploymentSignInTests
             };
             using var vm = new DeploymentListViewModel(app.Monitor, app.Auth, app.Settings, dispatch,
                 _ => throw new InvalidOperationException("Cancelled sign-in must not save settings."));
+            int signInCompletions = 0;
+            vm.SignInCompleted += (_, _) => signInCompletions++;
             var login = vm.SignInCommand.ExecuteAsync(null);
             await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(vm.SignInCommand.IsRunning);
@@ -142,5 +151,24 @@ public sealed class DeploymentSignInTests
             Assert.Null(vm.SignInError);
             Assert.Empty(app.OAuth.Requests);
             Assert.False(File.Exists(app.OAuth.OAuthPath));
+            Assert.Equal(0, signInCompletions);
+        });
+
+    [Fact]
+    public Task BackgroundAuthenticationChangesDoNotRequestReopeningTheFlyout()
+        => StaDispatcher.RunAsync(async dispatch =>
+        {
+            using var app = new AppTestHarness();
+            using var vm = new DeploymentListViewModel(app.Monitor, app.Auth, app.Settings, dispatch, _ => { });
+            int signInCompletions = 0;
+            vm.SignInCompleted += (_, _) => signInCompletions++;
+
+            await app.Auth.GetAccessTokenAsync("initial-token");
+            app.Auth.TryRestoreAuth(app.Settings);
+            app.Auth.SetApiToken("replacement-api-token");
+            app.Auth.Logout();
+
+            Assert.Equal(1, app.OAuth.RefreshCalls);
+            Assert.Equal(0, signInCompletions);
         });
 }

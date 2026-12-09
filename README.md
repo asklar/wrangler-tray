@@ -25,11 +25,36 @@ A Windows system tray app that monitors your Cloudflare Workers and Pages deploy
 ## Installation
 
 1. Download the latest `WranglerTray-vX.X.X-win-x64.zip` from [Releases](https://github.com/asklar/wrangler-tray/releases)
-2. Extract the zip to a folder (e.g. `C:\Program Files\WranglerTray`)
+2. Extract the zip to a folder you can write to (e.g. `%LOCALAPPDATA%\Programs\WranglerTray`)
 3. Run `WranglerTray.exe`
 
 The release bundles the .NET runtime. Neither authentication method needs Node.js,
 npm, or a separately installed Wrangler CLI.
+
+## App Updates
+
+Wrangler Tray checks the latest published GitHub release at startup and every six
+hours, even when you are signed out, and shows a tray notification when an update
+is available. Choose **Check for updates** from the tray
+menu or Settings to check immediately. Settings shows the installed version,
+available update, and any check or download error.
+
+Choose **Install and restart** and confirm to download and install an update.
+The app never installs or restarts without confirmation. Updates use the
+self-contained Windows x64 release; no GitHub account or extra tools are needed.
+Drafts, prereleases, and older versions are not installed.
+
+Downloads are checked against the release asset's SHA-256 checksum before any
+installed files change. The installer waits for the app to exit, backs up the
+installation, replaces its files, and restarts it. The backup is discarded only
+after the new app confirms startup. If replacement or startup fails, or startup
+is not confirmed within 30 seconds, the installer stops the new app, attempts to
+restore and restart the previous version, and reports the error. Failed updates
+retain their backup for recovery. Settings and credentials remain in your
+existing per-user data folder. Installation requires
+a writable app folder; protected locations such as Program Files should be
+updated manually or moved to a per-user folder. Updates require Windows
+PowerShell to be permitted by your device's policy.
 
 ## Getting Started
 
@@ -37,7 +62,9 @@ npm, or a separately installed Wrangler CLI.
 
 2. **Left-click the tray icon** → **Sign in with Cloudflare** to open your browser
    and approve read-only access. The sign-in action is available directly in the
-   deployment window whenever you are signed out.
+   deployment window whenever you are signed out. After successful browser
+   sign-in from the deployment window or Settings, the deployment flyout reopens
+   once. Background credential renewal does not reopen it.
 
 3. Alternatively, open **Settings** and paste a Cloudflare API token with read
    permissions for Workers and Pages.
@@ -118,6 +145,13 @@ Run the test suite from the repository root on Windows:
 ```powershell
 dotnet test .\WranglerTray.Tests\WranglerTray.Tests.csproj
 ```
+
+Update tests use simulated GitHub responses and archives to cover version
+ordering, confirmation, download integrity, and unsafe archives. Installer tests
+run the embedded Windows PowerShell script against temporary app folders and
+real small test executables to exercise confirmed startup, crashes, hung startup,
+launch failures, and rollback without restarting your installed app. Waiting for
+the original app to exit and displaying error dialogs are replaced by fakes.
 
 `WranglerTray.Tests\Mocks\AppTestHarness.cs` composes the real authentication,
 API client, deployment monitor, and notification services with two reusable fakes:

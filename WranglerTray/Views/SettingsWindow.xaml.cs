@@ -11,4 +11,6 @@ public partial class SettingsWindow : Window
         DataContext = viewModel;
         Closed += (_, _) => viewModel.Dispose();
     }
+
+    public void ScrollToUpdates() => Dispatcher.BeginInvoke(() => UpdatesSection.BringIntoView());
 }

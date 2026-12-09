@@ -9,6 +9,10 @@ namespace WranglerTray.ViewModels;
 
 public partial class SettingsViewModel : ObservableObject, IDisposable
 {
+    public AppUpdateViewModel? Updates { get; init; }
+
+    public event EventHandler? SignInCompleted;
+
     private readonly CloudflareAuthService _authService;
     private readonly CloudflareApiService _apiService;
     private readonly DeploymentMonitorService _monitorService;
@@ -154,6 +158,8 @@ public partial class SettingsViewModel : ObservableObject, IDisposable
             _settings.AuthMode = AuthMode.CloudflareOAuth;
             _saveSettings(_settings);
             _monitorService.Start();
+            if (!_disposed)
+                SignInCompleted?.Invoke(this, EventArgs.Empty);
         }
         catch (OperationCanceledException)
         {
