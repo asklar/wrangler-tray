@@ -6,11 +6,16 @@ public enum AuthMode
 {
     None,
     WranglerLogin,
-    ApiToken
+    ApiToken,
+    CloudflareOAuth
 }
 
 public class AppSettings
 {
+    private string? _selectedAccountId;
+
+    internal event EventHandler? SelectedAccountChanged;
+
     [JsonPropertyName("authMode")]
     public AuthMode AuthMode { get; set; } = AuthMode.None;
 
@@ -30,7 +35,16 @@ public class AppSettings
     public bool NotifyOnNewDeployment { get; set; } = false;
 
     [JsonPropertyName("selectedAccountId")]
-    public string? SelectedAccountId { get; set; }
+    public string? SelectedAccountId
+    {
+        get => _selectedAccountId;
+        set
+        {
+            if (_selectedAccountId == value) return;
+            _selectedAccountId = value;
+            SelectedAccountChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
 
     [JsonPropertyName("lastSelectedProject")]
     public string? LastSelectedProject { get; set; }

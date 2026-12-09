@@ -12,15 +12,15 @@ A Windows system tray app that monitors your Cloudflare Workers and Pages deploy
 - **Monitors both Workers and Pages** deployments across all your Cloudflare accounts
 - **Windows toast notifications** when deployments succeed, fail, or are newly created
 - **Dual authentication:**
-  - `wrangler login` — browser-based OAuth (preferred, reuses Cloudflare's own flow)
-  - API Token — paste a token from the Cloudflare dashboard (no wrangler required)
-- **Auto-detects wrangler** and offers to install it via npm if missing
+  - Native Cloudflare browser sign-in using OAuth Authorization Code with PKCE
+  - API Token — paste a read-only token from the Cloudflare dashboard
+- **Self-contained** — no .NET runtime, Node.js, npm, or Wrangler installation required by releases
 - **Configurable** polling interval, notification preferences, startup with Windows
 
 ## Requirements
 
 - Windows 10 or later
-- (Optional) Node.js + wrangler CLI for browser-based login
+- A default web browser and internet connection for Cloudflare browser sign-in
 
 ## Installation
 
@@ -28,19 +28,21 @@ A Windows system tray app that monitors your Cloudflare Workers and Pages deploy
 2. Extract the zip to a folder (e.g. `C:\Program Files\WranglerTray`)
 3. Run `WranglerTray.exe`
 
-The release is a self-contained single-file binary — no .NET runtime installation required.
+The release bundles the .NET runtime. Neither authentication method needs Node.js,
+npm, or a separately installed Wrangler CLI.
 
 ## Getting Started
 
 1. **Run `WranglerTray.exe`** — the app starts in the system tray
 
-2. **Right-click the tray icon** → Settings
+2. **Left-click the tray icon** → **Sign in with Cloudflare** to open your browser
+   and approve read-only access. The sign-in action is available directly in the
+   deployment window whenever you are signed out.
 
-3. **Log in** using either:
-   - Click "Login with Wrangler" to open your browser and authenticate with Cloudflare
-   - Or paste a Cloudflare API token with read permissions for Workers and Pages
+3. Alternatively, open **Settings** and paste a Cloudflare API token with read
+   permissions for Workers and Pages.
 
-4. **Left-click the tray icon** to see your recent deployments
+4. **Left-click the tray icon** to see your recent deployments.
 
 ## API Token Permissions
 
@@ -50,22 +52,41 @@ If using an API token, create one at [dash.cloudflare.com/profile/api-tokens](ht
 
 ## Authentication Lifecycle
 
-Deployment requests read Wrangler's local credentials and expiration time without
-starting a process. Startup does not invoke Wrangler to restore a session.
-The app runs a non-interactive `wrangler whoami` only when the access token has
-actually expired or a Cloudflare API request returns HTTP 401. Wrangler remains
-responsible for renewing and storing its own OAuth credentials; `wrangler login`
-only runs when you click "Login with Wrangler".
+Cloudflare sign-in uses the app's own public OAuth client, Authorization Code with
+PKCE (S256), and the system browser. There is no embedded client secret, CLI
+process, or hosted callback service. The registered callback is exactly
+`http://127.0.0.1:42817/oauth/callback`. The app exclusively binds the IPv4 loopback
+port before opening the browser; if the port is occupied or blocked, Settings
+shows an error without starting login. It does not choose an unregistered port.
+The listener is closed on completion, cancellation, closing the sign-in window, or a
+five-minute timeout. Callback path, host, state, duplicate parameters, and any
+returned issuer are validated before exchanging an authorization code.
+
+OAuth credentials are encrypted with Windows DPAPI for the current user in
+`%APPDATA%\WranglerTray\oauth.dat`; API tokens retain the compatible encrypted
+`cred.dat` store. OAuth token updates are written atomically, including rotated
+refresh tokens. Existing Wrangler-issued credentials are not reused: they belong
+to a different OAuth client. Users previously signed in through Wrangler must
+sign in once using the native Cloudflare button; the app does not read or change
+their shared Wrangler credentials.
 
 Concurrent requests share renewal work. Each renewal has a 30-second timeout;
 temporary failures retry after 1, 2, 4, 8, then at most every 15 minutes instead
-of launching Wrangler on every deployment poll. Network or CLI failures are
-reported without treating them as a logout. Credentials updated by another
-Wrangler process are picked up on the next request.
+of contacting the token endpoint on every deployment poll. A longer server
+`Retry-After` is honored. Network failures are reported without treating them as
+a logout. Valid tokens, including those near expiry, do not trigger renewal.
+Renewal happens on actual expiry or HTTP 401, never by opening a browser.
 
 Deleted or cleared credentials, an expired token without a refresh token, an
-explicit Wrangler login-required error (including `invalid_grant`), or a token
+explicit OAuth login-required error (including `invalid_grant`), or a token
 still rejected after renewal require signing in again in Settings.
+Logout clears local credentials immediately and attempts to revoke the OAuth
+refresh token. If revocation cannot reach Cloudflare, Settings says so and directs
+the user to Connected Applications. A late login or renewal cannot restore a
+signed-out session or overwrite a newer session.
+API-token submissions are verified before credentials are saved or the app reports
+being signed in. Failed or cancelled verification leaves the token entry available
+for retry; closing Settings cancels pending verification.
 API tokens are not automatically renewed; an HTTP
 401 requires a replacement token. HTTP 403 (insufficient permissions) does not
 trigger renewal or logout.
@@ -85,10 +106,9 @@ WranglerTray/
 
 Requires [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
 
-```bash
-cd WranglerTray
-dotnet run                # run in debug mode
-dotnet publish -c Release -r win-x64 /p:PublishAot=true  # native AOT build
+```powershell
+dotnet run --project .\WranglerTray\WranglerTray.csproj
+dotnet publish .\WranglerTray\WranglerTray.csproj -c Release -r win-x64 --self-contained true /p:PublishSingleFile=true /p:IncludeNativeLibrariesForSelfExtract=true -o .\publish
 ```
 
 ## Offline Integration Tests
@@ -102,10 +122,11 @@ dotnet test .\WranglerTray.Tests\WranglerTray.Tests.csproj
 `WranglerTray.Tests\Mocks\AppTestHarness.cs` composes the real authentication,
 API client, deployment monitor, and notification services with two reusable fakes:
 
-- **MockWranglerAuth** simulates login and renewal, writes Wrangler-format TOML
-  into a unique temporary directory, and isolates the encrypted API-token file.
-  Login cancellation, renewal failure/revocation, external credential changes,
-  and delayed operations can be controlled without launching Wrangler or a browser.
+- **MockCloudflareOAuth** replaces the browser callback and intercepts OAuth HTTP
+  requests without a network fallback. The real OAuth client generates PKCE,
+  exchanges authorization codes, parses token responses, and refreshes/revokes
+  tokens. The mock checks the verifier against its issued code, records requests,
+  controls failures/delays, and isolates the real DPAPI stores in a temporary directory.
 - **MockCloudflareBackend** intercepts HTTP in process. Synthetic JSON fixtures
   cover every endpoint currently consumed by the app: accounts, user identity,
   Workers scripts/deployments, and Pages projects/deployments. It supports token
@@ -128,16 +149,96 @@ await app.Monitor.PollAsync();
 Assert.Single(app.Notifications);
 ```
 
-Configure accepted HTTP tokens separately from Wrangler's local credentials to
-test server-side rejection and rotation. `OnLogin`/`OnRefresh` control custom
+Configure accepted HTTP tokens separately from the app's OAuth credentials to
+test server-side rejection and rotation. `OnAuthorize`/`OnRefresh` control custom
 auth outcomes; `PauseNextRequest` provides an explicit start/release barrier for
 race scenarios without sleeps.
 
-These are service-level integration tests, not WPF UI automation or an emulator
-of all Cloudflare behavior. They do not execute the real CLI process runner,
-exercise browser OAuth, or establish that the fixtures match future API changes.
-The existing monitoring issues identified in the codebase review remain separate
-work; adding this harness does not fix them.
+The monitoring tests also exercise the real deployment-list view model
+on a test-only STA dispatcher. Its injected settings-save callback rejects writes;
+the tests never construct `WranglerTray.App` or show windows. Paused HTTP responses
+make logout, Stop, and account-switch races reproducible without sleeps.
+
+The monitoring regressions cover last-good history during partial failures,
+independent project recovery, notification preferences, and invalidated polls.
+Run them separately from the original authentication/API controls if needed:
+
+```powershell
+dotnet test .\WranglerTray.Tests\WranglerTray.Tests.csproj --filter "Category!=MonitoringRegression"
+dotnet test .\WranglerTray.Tests\WranglerTray.Tests.csproj --filter "Category=MonitoringRegression"
+```
+
+The callback tests additionally exercise actual loopback sockets: occupied ports,
+unrelated requests, successful callbacks, cancellation, and listener cleanup.
+The Settings tests use the same STA dispatcher to verify visible sign-in errors
+and cancellation without writing normal user settings or opening a browser.
+
+These are integration tests, not full WPF UI automation or an emulator
+of all Cloudflare behavior. They do not exercise real browser OAuth or establish
+that the fixtures match future API changes.
+Successful scopes update even when another project fails. Failed scopes keep their
+last-good rows, and the error remains visible until a poll completes without
+errors. Changing accounts or authentication sessions discards the old monitoring
+baseline; the new account's first load is quiet. A successful empty first load
+still establishes a baseline, so later deployments can notify normally.
+At the start of a session, the saved account preference is checked against the
+complete, paginated list of accessible accounts. If that preference belongs to a
+previous identity, monitoring uses an accessible account without requiring Settings.
+An explicit account switch that is no longer accessible reports an error instead
+of silently monitoring a different account. Account resolution is cached until the
+session or selection changes, rather than repeated on every poll.
+
+## Manual App Smoke Test
+
+The offline suite verifies service and view-model behavior. Use this checklist
+for the real browser flow, Cloudflare account permissions, WPF/tray UI,
+settings persistence, and Windows toast delivery. The candidate uses your normal
+per-user settings and credentials; use non-production Workers/Pages projects for
+test deployments.
+
+1. **Start only the candidate.** Exit the installed app using its tray **Exit**
+   command, not just by closing Settings. From the candidate checkout run
+   `dotnet run --project .\WranglerTray\WranglerTray.csproj --configuration Release`.
+   Confirm one tray icon appears; the single-instance guard must not leave the
+   installed app running instead of the candidate.
+2. **Check real authentication.** Open Settings and confirm the restored identity
+   and account list. To exercise browser OAuth, explicitly log out, open the
+   deployment window, and choose **Sign in with Cloudflare** without navigating
+   back to Settings; expect the browser only after that action. Test
+   cancel and deny as well as a successful login. Confirm sign-in works with no
+   Node.js/npm/Wrangler on PATH. If API-token login is part of your usage, also
+   test a token with the read permissions above. A private OAuth client can only
+   be authorized by members of its owning Cloudflare account; public distribution
+   needs a verified publisher domain and public client visibility.
+3. **Check ordinary polling.** Select an account, open the deployment list, and
+   refresh. Verify familiar Workers/Pages rows, project filters, skipped-build
+   filtering, dashboard links, and an advancing last-checked time. The first
+   successful load must not replay old deployment notifications.
+4. **Check a real Pages build.** After that initial load, enable success/failure
+   notifications and leave new-deployment notifications off. Trigger a build in
+   a test Pages project. Verify its active/terminal status and exactly one
+   completion toast, including after several more refreshes. If practical, repeat
+   with an intentionally failed test build. Check Windows notification settings
+   and Notification Center if no toast is visible; the offline toast capture
+   cannot verify operating-system delivery.
+5. **Check a transient outage.** When safe, briefly disconnect networking and
+   refresh. Expect an error in the deployment list and tray tooltip, with
+   last-good rows retained rather than a misleading empty list. Reconnect and
+   refresh (or wait for automatic polling): current data should return, the error
+   should clear after all scopes recover, and monitoring should resume without
+   another browser login. A deployment that completed during the outage should
+   notify once, not on every subsequent poll.
+6. **Check session boundaries.** While a refresh is running, switch accounts or
+   log out. Old rows should clear immediately, and the old refresh must not bring
+   them back or issue completion toasts. Sign in/select the intended account and
+   confirm a quiet initial load followed by normal updates. If responses finish
+   too quickly to overlap the actions, record that the manual race was not
+   exercised; the offline tests use explicit response barriers for this case.
+7. **Check normal desktop use and restart.** Open/hide the deployment flyout,
+   navigate to Settings, change the polling interval and notification preferences,
+   and confirm the app remains responsive. Exit from the tray, relaunch the same
+   candidate, and verify saved preferences/authentication, a single tray icon,
+   normal polling, and no historical-notification burst.
 
 ## Releasing
 
@@ -148,7 +249,7 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-This builds a native AOT binary, zips it, and publishes it as a GitHub Release.
+This builds a self-contained Windows x64 release, zips it, and publishes it as a GitHub Release.
 
 ## License
 

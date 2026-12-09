@@ -10,53 +10,53 @@ namespace WranglerTray.Tests;
 public sealed class AppIntegrationTests
 {
     [Fact]
-    public async Task LoginAndIdentityUseMockWranglerAndCloudflareWithRealAuthAndApiServices()
+    public async Task LoginAndIdentityUseMockOAuthAndCloudflareWithRealAuthAndApiServices()
     {
         using var app = new AppTestHarness(loggedIn: false);
-        app.Cloudflare.AcceptToken(app.Wrangler.LoginAccessToken);
+        app.Cloudflare.AcceptToken(app.OAuth.LoginAccessToken);
         int authChanges = 0;
         app.Auth.AuthStateChanged += (_, _) => authChanges++;
 
         Assert.False(app.Auth.IsAuthenticated);
-        Assert.True(await app.Auth.LoginWithWranglerAsync());
+        Assert.True(await app.Auth.LoginAsync());
         Assert.Equal("developer@example.test", await app.Api.GetUserEmailAsync());
         Assert.Equal("account-a", Assert.Single(await app.Api.GetAccountsAsync()).Id);
 
-        Assert.Equal(1, app.Wrangler.LoginCalls);
-        Assert.Equal(0, app.Wrangler.RefreshCalls);
+        Assert.Equal(1, app.OAuth.LoginCalls);
+        Assert.Equal(0, app.OAuth.RefreshCalls);
         Assert.Equal(1, authChanges);
-        Assert.All(app.Cloudflare.Requests, request => Assert.Equal(app.Wrangler.LoginAccessToken, request.Token));
+        Assert.All(app.Cloudflare.Requests, request => Assert.Equal(app.OAuth.LoginAccessToken, request.Token));
     }
 
     [Fact]
     public async Task CancelledLoginDoesNotAuthenticate()
     {
         using var app = new AppTestHarness(loggedIn: false);
-        app.Wrangler.LoginSucceeds = false;
+        app.OAuth.LoginSucceeds = false;
 
-        Assert.False(await app.Auth.LoginWithWranglerAsync());
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => app.Auth.LoginAsync());
         Assert.False(app.Auth.IsAuthenticated);
-        Assert.Equal(1, app.Wrangler.LoginCalls);
+        Assert.Equal(1, app.OAuth.LoginCalls);
         Assert.Empty(app.Cloudflare.Requests);
     }
 
     [Fact]
-    public async Task ApiTokenUsesIsolatedCredentialStoreWithoutInvokingWrangler()
+    public async Task ApiTokenUsesIsolatedCredentialStoreWithoutInvokingOAuth()
     {
         using var app = new AppTestHarness(loggedIn: false);
         app.Cloudflare.AcceptToken("api-token");
         app.Auth.SetApiToken("api-token");
-        var restored = app.Wrangler.CreateAuthService(AuthMode.ApiToken);
+        var restored = app.OAuth.CreateAuthService(AuthMode.ApiToken);
 
         using var client = app.Cloudflare.CreateClient();
         var restoredApi = new CloudflareApiService(restored, client);
         Assert.Single(await restoredApi.GetAccountsAsync());
         Assert.Equal("api-token", Assert.Single(app.Cloudflare.Requests).Token);
-        Assert.True(File.Exists(app.Wrangler.CredentialPath));
+        Assert.True(File.Exists(app.OAuth.CredentialPath));
         app.Auth.Logout();
-        Assert.False(File.Exists(app.Wrangler.CredentialPath));
-        Assert.Equal(0, app.Wrangler.LoginCalls);
-        Assert.Equal(0, app.Wrangler.RefreshCalls);
+        Assert.False(File.Exists(app.OAuth.CredentialPath));
+        Assert.Equal(0, app.OAuth.LoginCalls);
+        Assert.Equal(0, app.OAuth.RefreshCalls);
     }
 
     [Fact]
@@ -118,7 +118,7 @@ public sealed class AppIntegrationTests
             Assert.Contains("Example deployment", toast);
         }
         Assert.Empty(app.Errors);
-        Assert.Equal(0, app.Wrangler.RefreshCalls);
+        Assert.Equal(0, app.OAuth.RefreshCalls);
     }
 
     [Fact]
@@ -128,16 +128,16 @@ public sealed class AppIntegrationTests
         await app.Monitor.PollAsync();
         int initialRequests = app.Cloudflare.Requests.Count;
         app.Clock.Advance(TimeSpan.FromHours(1));
-        app.Cloudflare.AcceptToken(app.Wrangler.RefreshedAccessToken, app.Clock.GetUtcNow().AddHours(1));
+        app.Cloudflare.AcceptToken(app.OAuth.RefreshedAccessToken, app.Clock.GetUtcNow().AddHours(1));
 
         await app.Monitor.PollAsync();
 
-        Assert.Equal(1, app.Wrangler.RefreshCalls);
-        Assert.Equal(0, app.Wrangler.LoginCalls);
+        Assert.Equal(1, app.OAuth.RefreshCalls);
+        Assert.Equal(0, app.OAuth.LoginCalls);
         Assert.Equal(2, app.Monitor.CurrentDeployments.Count);
         Assert.NotEmpty(app.Cloudflare.Requests.Skip(initialRequests));
         Assert.All(app.Cloudflare.Requests.Skip(initialRequests),
-            request => Assert.Equal(app.Wrangler.RefreshedAccessToken, request.Token));
+            request => Assert.Equal(app.OAuth.RefreshedAccessToken, request.Token));
         Assert.Empty(app.Errors);
     }
 
@@ -155,7 +155,7 @@ public sealed class AppIntegrationTests
         Assert.Equal(status, error.StatusCode);
         Assert.Single(await app.Api.GetPagesProjectsAsync("account-a"));
         Assert.True(app.Auth.IsAuthenticated);
-        Assert.Equal(0, app.Wrangler.RefreshCalls);
+        Assert.Equal(0, app.OAuth.RefreshCalls);
     }
 
     [Fact]
@@ -169,7 +169,7 @@ public sealed class AppIntegrationTests
         Assert.Equal("Simulated offline connection.", error.Message);
         Assert.True(app.Auth.IsAuthenticated);
         Assert.Single(await app.Api.GetAccountsAsync());
-        Assert.Equal(0, app.Wrangler.RefreshCalls);
+        Assert.Equal(0, app.OAuth.RefreshCalls);
     }
 
     [Fact]
