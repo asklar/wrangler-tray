@@ -11,6 +11,21 @@ namespace WranglerTray.Tests;
 
 public sealed class AppUpdateTests
 {
+    [Fact]
+    public void StartupSignalIdentifiesThisProcessAndIsOnlyWrittenWhenRequested()
+    {
+        string marker = Path.Combine(Path.GetTempPath(), "WranglerTray-ready-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            AppUpdateService.SignalStartupReady([]);
+            AppUpdateService.SignalStartupReady(["--other", marker]);
+            Assert.False(File.Exists(marker));
+            AppUpdateService.SignalStartupReady(["--update-ready", marker]);
+            Assert.Equal(Environment.ProcessId.ToString(), File.ReadAllText(marker));
+        }
+        finally { File.Delete(marker); }
+    }
+
     [Theory]
     [InlineData("v0.3.1", true)]
     [InlineData("v0.10.0", true)]

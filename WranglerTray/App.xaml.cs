@@ -96,6 +96,8 @@ public partial class App : Application
             // Start monitoring if authenticated
             if (_authService.IsAuthenticated)
                 _monitorService.Start();
+
+            AppUpdateService.SignalStartupReady(e.Args);
         }
         catch (Exception ex)
         {

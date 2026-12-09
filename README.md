@@ -46,9 +46,12 @@ Drafts, prereleases, and older versions are not installed.
 
 Downloads are checked against the release asset's SHA-256 checksum before any
 installed files change. The installer waits for the app to exit, backs up the
-installation, replaces its files, and restarts it. If replacing files fails, it
-attempts to restore the previous version and reports the error. Settings and
-credentials remain in your existing per-user data folder. Installation requires
+installation, replaces its files, and restarts it. The backup is discarded only
+after the new app confirms startup. If replacement or startup fails, or startup
+is not confirmed within 30 seconds, the installer stops the new app, attempts to
+restore and restart the previous version, and reports the error. Failed updates
+retain their backup for recovery. Settings and credentials remain in your
+existing per-user data folder. Installation requires
 a writable app folder; protected locations such as Program Files should be
 updated manually or moved to a per-user folder. Updates require Windows
 PowerShell to be permitted by your device's policy.
@@ -145,9 +148,10 @@ dotnet test .\WranglerTray.Tests\WranglerTray.Tests.csproj
 
 Update tests use simulated GitHub responses and archives to cover version
 ordering, confirmation, download integrity, and unsafe archives. Installer tests
-run the embedded Windows PowerShell script against temporary app folders, with
-process waiting and launching replaced by fakes, to exercise replacement,
-rollback, and exit-timeout behavior without restarting your installed app.
+run the embedded Windows PowerShell script against temporary app folders and
+real small test executables to exercise confirmed startup, crashes, hung startup,
+launch failures, and rollback without restarting your installed app. Waiting for
+the original app to exit and displaying error dialogs are replaced by fakes.
 
 `WranglerTray.Tests\Mocks\AppTestHarness.cs` composes the real authentication,
 API client, deployment monitor, and notification services with two reusable fakes:

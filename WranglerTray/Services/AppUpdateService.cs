@@ -167,6 +167,16 @@ public sealed class AppUpdateService : IDisposable
     private static Version Normalize(Version version)
         => new(version.Major, version.Minor, Math.Max(0, version.Build));
 
+    internal static void SignalStartupReady(string[] arguments)
+    {
+        if (arguments is ["--update-ready", var path])
+        {
+            string temporary = path + ".tmp";
+            File.WriteAllText(temporary, Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            File.Move(temporary, path, overwrite: true);
+        }
+    }
+
     public void Dispose() => _http.Dispose();
 
     private sealed class ReleaseResponse
