@@ -1,0 +1,72 @@
+{
+  "accounts": {
+    "success": true,
+    "errors": [],
+    "messages": [],
+    "result": [{ "id": "account-a", "name": "Example account" }]
+  },
+  "user": {
+    "success": true,
+    "errors": [],
+    "messages": [],
+    "result": { "id": "user-a", "email": "developer@example.test" }
+  },
+  "accounts/account-a/workers/scripts": {
+    "success": true,
+    "errors": [],
+    "messages": [],
+    "result": [{
+      "id": "worker-a",
+      "created_on": "2026-12-09T05:00:00Z",
+      "modified_on": "2026-12-09T05:30:00Z"
+    }]
+  },
+  "accounts/account-a/workers/scripts/worker-a/deployments": {
+    "success": true,
+    "errors": [],
+    "messages": [],
+    "result": {
+      "items": [{
+        "id": "worker-deployment-a",
+        "source": "wrangler",
+        "strategy": "percentage",
+        "created_on": "2026-12-09T05:30:00Z",
+        "versions": [{ "version_id": "version-a", "percentage": 100 }]
+      }]
+    }
+  },
+  "accounts/account-a/pages/projects": {
+    "success": true,
+    "errors": [],
+    "messages": [],
+    "result": [{
+      "name": "site-a",
+      "subdomain": "site-a.pages.dev",
+      "created_on": "2026-12-01T00:00:00Z"
+    }]
+  },
+  "accounts/account-a/pages/projects/site-a/deployments": {
+    "success": true,
+    "errors": [],
+    "messages": [],
+    "result": [{
+      "id": "pages-deployment-a",
+      "project_name": "site-a",
+      "environment": "production",
+      "url": "https://example.site-a.pages.dev",
+      "created_on": "2026-12-09T05:45:00Z",
+      "modified_on": "2026-12-09T05:46:00Z",
+      "latest_stage": { "name": "build", "status": "active" },
+      "is_skipped": false,
+      "deployment_trigger": {
+        "type": "github:push",
+        "metadata": {
+          "commit_hash": "0123456789abcdef0123456789abcdef01234567",
+          "commit_message": "Example deployment",
+          "branch": "main"
+        }
+      },
+      "source": { "type": "github" }
+    }]
+  }
+}

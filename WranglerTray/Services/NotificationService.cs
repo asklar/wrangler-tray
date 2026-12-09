@@ -6,10 +6,17 @@ namespace WranglerTray.Services;
 public class NotificationService
 {
     private readonly AppSettings _settings;
+    private readonly Action<ToastContentBuilder> _showToast;
 
     public NotificationService(AppSettings settings)
+        : this(settings, builder => builder.Show())
+    {
+    }
+
+    internal NotificationService(AppSettings settings, Action<ToastContentBuilder> showToast)
     {
         _settings = settings;
+        _showToast = showToast;
     }
 
     public void NotifyDeploymentChanged(Deployment deployment, DeploymentStatus previousStatus)
@@ -42,7 +49,7 @@ public class NotificationService
         if (!string.IsNullOrEmpty(deployment.DashboardUrl))
             builder.AddArgument("url", deployment.DashboardUrl);
 
-        builder.Show();
+        _showToast(builder);
     }
 
     public void NotifyNewDeployment(Deployment deployment)
@@ -56,18 +63,16 @@ public class NotificationService
         if (!string.IsNullOrEmpty(deployment.CommitMessage))
             body += $"\n{deployment.ShortCommitHash}: {Truncate(deployment.CommitMessage, 80)}";
 
-        new ToastContentBuilder()
+        _showToast(new ToastContentBuilder()
             .AddText(title)
-            .AddText(body)
-            .Show();
+            .AddText(body));
     }
 
     public void NotifyError(string message)
     {
-        new ToastContentBuilder()
+        _showToast(new ToastContentBuilder()
             .AddText("⚠️ Wrangler Tray")
-            .AddText(message)
-            .Show();
+            .AddText(message));
     }
 
     private static string Truncate(string value, int maxLength)

@@ -69,6 +69,54 @@ dotnet run                # run in debug mode
 dotnet publish -c Release -r win-x64 /p:PublishAot=true  # native AOT build
 ```
 
+## Offline Integration Tests
+
+Run the test suite from the repository root on Windows:
+
+```powershell
+dotnet test .\WranglerTray.Tests\WranglerTray.Tests.csproj
+```
+
+`WranglerTray.Tests\Mocks\AppTestHarness.cs` composes the real authentication,
+API client, deployment monitor, and notification services with two reusable fakes:
+
+- **MockWranglerAuth** simulates login and renewal, writes Wrangler-format TOML
+  into a unique temporary directory, and isolates the encrypted API-token file.
+  Login cancellation, renewal failure/revocation, external credential changes,
+  and delayed operations can be controlled without launching Wrangler or a browser.
+- **MockCloudflareBackend** intercepts HTTP in process. Synthetic JSON fixtures
+  cover every endpoint currently consumed by the app: accounts, user identity,
+  Workers scripts/deployments, and Pages projects/deployments. It supports token
+  expiry/revocation, changing deployment state, pagination metadata, queued HTTP
+  errors (including `Retry-After`), network errors, malformed payloads, and
+  explicitly paused responses. Unregistered routes and real hosts fail rather
+  than falling back to the network.
+
+The harness records outbound requests, monitor errors, and actual toast XML
+instead of displaying desktop notifications. Its manual clock controls token
+expiry decisions; call `PollAsync` explicitly rather than starting
+the real polling timer. For example:
+
+```csharp
+using var app = new AppTestHarness();
+await app.Monitor.PollAsync();
+app.Cloudflare.SetPagesDeploymentStatus(
+    "account-a", "site-a", "pages-deployment-a", "success");
+await app.Monitor.PollAsync();
+Assert.Single(app.Notifications);
+```
+
+Configure accepted HTTP tokens separately from Wrangler's local credentials to
+test server-side rejection and rotation. `OnLogin`/`OnRefresh` control custom
+auth outcomes; `PauseNextRequest` provides an explicit start/release barrier for
+race scenarios without sleeps.
+
+These are service-level integration tests, not WPF UI automation or an emulator
+of all Cloudflare behavior. They do not execute the real CLI process runner,
+exercise browser OAuth, or establish that the fixtures match future API changes.
+Authentication lifecycle fixes and the monitoring issues identified in the
+codebase review remain separate work; adding this harness does not fix them.
+
 ## Releasing
 
 Push a version tag to trigger the GitHub Actions release pipeline:

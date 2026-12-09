@@ -13,6 +13,11 @@ public class CloudflareAuthService
 {
     private string? _cachedToken;
     private AuthMode _authMode = AuthMode.None;
+    private readonly string[] _configPaths;
+    private readonly Func<Task<WranglerRefreshResult>> _refreshWrangler;
+    private readonly Func<Task<bool>> _loginWrangler;
+    private readonly TimeProvider _clock;
+    private readonly string _credentialFilePath;
 
     private static readonly string CredentialTarget = "WranglerTray_ApiToken";
     private static readonly string[] WranglerConfigPaths =
@@ -26,6 +31,27 @@ public class CloudflareAuthService
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             ".wrangler", "config", "default.toml"),
     ];
+
+    public CloudflareAuthService()
+        : this(WranglerConfigPaths,
+            () => Task.FromResult(TryRefreshWranglerToken() ? WranglerRefreshResult.Success : WranglerRefreshResult.Failed),
+            TimeProvider.System, () => RunWranglerLoginAsync(WranglerConfigPaths), CredFilePath)
+    {
+    }
+
+    internal CloudflareAuthService(
+        string[] configPaths,
+        Func<Task<WranglerRefreshResult>> refreshWrangler,
+        TimeProvider clock,
+        Func<Task<bool>> loginWrangler,
+        string credentialFilePath)
+    {
+        _configPaths = configPaths;
+        _refreshWrangler = refreshWrangler;
+        _clock = clock;
+        _loginWrangler = loginWrangler;
+        _credentialFilePath = credentialFilePath;
+    }
 
     public AuthMode AuthMode => _authMode;
     public bool IsAuthenticated => _authMode != AuthMode.None && _cachedToken != null;
@@ -183,41 +209,7 @@ public class CloudflareAuthService
     {
         try
         {
-            var psi = CmdPsi("wrangler", "login", redirect: false);
-            psi.UseShellExecute = true;
-            psi.CreateNoWindow = false;
-            using var proc = Process.Start(psi);
-            if (proc == null) return false;
-
-            // Record the config timestamps before login so we can detect changes
-            var lastWrites = WranglerConfigPaths.ToDictionary(
-                p => p,
-                p => File.Exists(p) ? File.GetLastWriteTimeUtc(p) : DateTime.MinValue);
-
-            // Poll for any config file to be written/updated (up to 5 minutes)
-            var timeout = TimeSpan.FromMinutes(5);
-            var start = DateTime.UtcNow;
-            while (DateTime.UtcNow - start < timeout)
-            {
-                await Task.Delay(1000);
-
-                if (proc.HasExited)
-                    break;
-
-                if (lastWrites.Any(kv => File.Exists(kv.Key) &&
-                    File.GetLastWriteTimeUtc(kv.Key) > kv.Value))
-                    break;
-            }
-
-            // Give wrangler a moment to finish writing, then kill if still running
-            if (!proc.HasExited)
-            {
-                await Task.Delay(2000);
-                if (!proc.HasExited)
-                {
-                    try { proc.Kill(entireProcessTree: true); } catch { }
-                }
-            }
+            if (!await _loginWrangler()) return false;
 
             var token = ReadWranglerToken();
             if (token == null) return false;
@@ -231,6 +223,46 @@ public class CloudflareAuthService
         {
             return false;
         }
+    }
+
+    private static async Task<bool> RunWranglerLoginAsync(string[] configPaths)
+    {
+        var psi = CmdPsi("wrangler", "login", redirect: false);
+        psi.UseShellExecute = true;
+        psi.CreateNoWindow = false;
+        using var proc = Process.Start(psi);
+        if (proc == null) return false;
+
+        // Record the config timestamps before login so we can detect changes
+        var lastWrites = configPaths.ToDictionary(
+            p => p,
+            p => File.Exists(p) ? File.GetLastWriteTimeUtc(p) : DateTime.MinValue);
+
+        // Poll for any config file to be written/updated (up to 5 minutes)
+        var timeout = TimeSpan.FromMinutes(5);
+        var start = DateTime.UtcNow;
+        while (DateTime.UtcNow - start < timeout)
+        {
+            await Task.Delay(1000);
+
+            if (proc.HasExited)
+                break;
+
+            if (lastWrites.Any(kv => File.Exists(kv.Key) &&
+                File.GetLastWriteTimeUtc(kv.Key) > kv.Value))
+                break;
+        }
+
+        // Give wrangler a moment to finish writing, then kill if still running
+        if (!proc.HasExited)
+        {
+            await Task.Delay(2000);
+            if (!proc.HasExited)
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+            }
+        }
+        return true;
     }
 
     /// <summary>
@@ -275,10 +307,10 @@ public class CloudflareAuthService
     {
         if (_authMode != AuthMode.WranglerLogin) return false;
 
-        await Task.Run(() => TryRefreshWranglerToken());
+        await Task.Run(() => RefreshWranglerToken());
 
         var (fresh, expiry, _) = ReadWranglerConfigRaw();
-        if (fresh != null && (expiry == null || expiry > DateTime.UtcNow))
+        if (fresh != null && (expiry == null || expiry > _clock.GetUtcNow().UtcDateTime))
         {
             _cachedToken = fresh;
             return true;
@@ -311,15 +343,15 @@ public class CloudflareAuthService
 
     #region Wrangler Token Reading
 
-    private static string? FindWranglerConfigPath()
+    private string? FindWranglerConfigPath()
     {
-        return WranglerConfigPaths.FirstOrDefault(File.Exists);
+        return _configPaths.FirstOrDefault(File.Exists);
     }
 
     /// <summary>
     /// Read the wrangler OAuth config from disk without side effects.
     /// </summary>
-    private static (string? Token, DateTime? Expiry, bool HasRefreshToken) ReadWranglerConfigRaw()
+    private (string? Token, DateTime? Expiry, bool HasRefreshToken) ReadWranglerConfigRaw()
     {
         try
         {
@@ -353,15 +385,15 @@ public class CloudflareAuthService
     /// expired) token is still returned so the caller stays "logged in" and can
     /// recover via an on-demand refresh when an API call returns 401.
     /// </summary>
-    private static string? ReadWranglerToken()
+    private string? ReadWranglerToken()
     {
         var (token, expiry, _) = ReadWranglerConfigRaw();
         if (token == null) return null;
 
         // Refresh proactively if within a minute of expiry.
-        if (expiry.HasValue && expiry.Value <= DateTime.UtcNow.AddMinutes(1))
+        if (expiry.HasValue && expiry.Value <= _clock.GetUtcNow().UtcDateTime.AddMinutes(1))
         {
-            if (TryRefreshWranglerToken())
+            if (RefreshWranglerToken())
             {
                 var (fresh, _, _) = ReadWranglerConfigRaw();
                 if (fresh != null) return fresh;
@@ -370,6 +402,9 @@ public class CloudflareAuthService
 
         return token;
     }
+
+    private bool RefreshWranglerToken()
+        => _refreshWrangler().GetAwaiter().GetResult() == WranglerRefreshResult.Success;
 
     /// <summary>
     /// Run a trivial wrangler command to force token refresh.
@@ -400,9 +435,9 @@ public class CloudflareAuthService
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "WranglerTray", "cred.dat");
 
-    private static void WriteCredentialManager(string token)
+    private void WriteCredentialManager(string token)
     {
-        var dir = Path.GetDirectoryName(CredFilePath)!;
+        var dir = Path.GetDirectoryName(_credentialFilePath)!;
         Directory.CreateDirectory(dir);
 
         var encrypted = ProtectedData.Protect(
@@ -410,16 +445,16 @@ public class CloudflareAuthService
             Encoding.UTF8.GetBytes(CredentialTarget),
             DataProtectionScope.CurrentUser);
 
-        File.WriteAllBytes(CredFilePath, encrypted);
+        File.WriteAllBytes(_credentialFilePath, encrypted);
     }
 
-    private static string? ReadCredentialManager()
+    private string? ReadCredentialManager()
     {
         try
         {
-            if (!File.Exists(CredFilePath)) return null;
+            if (!File.Exists(_credentialFilePath)) return null;
 
-            var encrypted = File.ReadAllBytes(CredFilePath);
+            var encrypted = File.ReadAllBytes(_credentialFilePath);
             var decrypted = ProtectedData.Unprotect(
                 encrypted,
                 Encoding.UTF8.GetBytes(CredentialTarget),
@@ -433,13 +468,15 @@ public class CloudflareAuthService
         }
     }
 
-    private static void DeleteCredentialManager()
+    private void DeleteCredentialManager()
     {
-        try { File.Delete(CredFilePath); } catch { }
+        try { File.Delete(_credentialFilePath); } catch { }
     }
 
     #endregion
 }
+
+internal enum WranglerRefreshResult { Success, Failed, LoginRequired }
 
 public class WranglerEnvironmentStatus
 {
