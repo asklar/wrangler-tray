@@ -9,9 +9,11 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationIcon>Assets\tray-icon.ico</ApplicationIcon>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Version>0.3.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Services\InstallUpdate.ps1" />
     <Content Include="Assets\tray-icon.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

@@ -25,11 +25,33 @@ A Windows system tray app that monitors your Cloudflare Workers and Pages deploy
 ## Installation
 
 1. Download the latest `WranglerTray-vX.X.X-win-x64.zip` from [Releases](https://github.com/asklar/wrangler-tray/releases)
-2. Extract the zip to a folder (e.g. `C:\Program Files\WranglerTray`)
+2. Extract the zip to a folder you can write to (e.g. `%LOCALAPPDATA%\Programs\WranglerTray`)
 3. Run `WranglerTray.exe`
 
 The release bundles the .NET runtime. Neither authentication method needs Node.js,
 npm, or a separately installed Wrangler CLI.
+
+## App Updates
+
+Wrangler Tray checks the latest published GitHub release at startup and every six
+hours, even when you are signed out, and shows a tray notification when an update
+is available. Choose **Check for updates** from the tray
+menu or Settings to check immediately. Settings shows the installed version,
+available update, and any check or download error.
+
+Choose **Install and restart** and confirm to download and install an update.
+The app never installs or restarts without confirmation. Updates use the
+self-contained Windows x64 release; no GitHub account or extra tools are needed.
+Drafts, prereleases, and older versions are not installed.
+
+Downloads are checked against the release asset's SHA-256 checksum before any
+installed files change. The installer waits for the app to exit, backs up the
+installation, replaces its files, and restarts it. If replacing files fails, it
+attempts to restore the previous version and reports the error. Settings and
+credentials remain in your existing per-user data folder. Installation requires
+a writable app folder; protected locations such as Program Files should be
+updated manually or moved to a per-user folder. Updates require Windows
+PowerShell to be permitted by your device's policy.
 
 ## Getting Started
 
@@ -118,6 +140,12 @@ Run the test suite from the repository root on Windows:
 ```powershell
 dotnet test .\WranglerTray.Tests\WranglerTray.Tests.csproj
 ```
+
+Update tests use simulated GitHub responses and archives to cover version
+ordering, confirmation, download integrity, and unsafe archives. Installer tests
+run the embedded Windows PowerShell script against temporary app folders, with
+process waiting and launching replaced by fakes, to exercise replacement,
+rollback, and exit-timeout behavior without restarting your installed app.
 
 `WranglerTray.Tests\Mocks\AppTestHarness.cs` composes the real authentication,
 API client, deployment monitor, and notification services with two reusable fakes:

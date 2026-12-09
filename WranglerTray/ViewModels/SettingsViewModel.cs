@@ -9,6 +9,8 @@ namespace WranglerTray.ViewModels;
 
 public partial class SettingsViewModel : ObservableObject, IDisposable
 {
+    public AppUpdateViewModel? Updates { get; init; }
+
     private readonly CloudflareAuthService _authService;
     private readonly CloudflareApiService _apiService;
     private readonly DeploymentMonitorService _monitorService;

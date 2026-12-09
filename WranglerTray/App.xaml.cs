@@ -20,6 +20,9 @@ public partial class App : Application
     private DeploymentMonitorService _monitorService = null!;
     private DeploymentListWindow? _deploymentWindow;
     private SettingsWindow? _settingsWindow;
+    private AppUpdateViewModel? _updates;
+    private System.Windows.Threading.DispatcherTimer? _updateTimer;
+    private System.Threading.Mutex? _instanceMutex;
 
     private static readonly string LogPath = System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -49,13 +52,12 @@ public partial class App : Application
         try
         {
             // Single-instance check
-            var mutex = new System.Threading.Mutex(true, "WranglerTray_SingleInstance", out bool isNew);
+            _instanceMutex = new System.Threading.Mutex(true, "WranglerTray_SingleInstance", out bool isNew);
             if (!isNew)
             {
                 Shutdown();
                 return;
             }
-            GC.KeepAlive(mutex);
 
             // Initialize services
             _settingsService = new SettingsService();
@@ -70,6 +72,26 @@ public partial class App : Application
 
             // Set up tray icon
             SetupTrayIcon();
+            _updates = new AppUpdateViewModel(new AppUpdateService(),
+                version => System.Windows.MessageBox.Show(
+                    $"Install Wrangler Tray {version.ToString(3)} and restart now?",
+                    "Wrangler Tray update", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes,
+                ExitApp);
+            _updates.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(AppUpdateViewModel.UpdateAvailable) && _updates.UpdateAvailable)
+                    _trayIcon?.ShowBalloonTip(10000, "Wrangler Tray update available",
+                        "Open Settings to install the latest version and restart.", Forms.ToolTipIcon.Info);
+            };
+            _trayIcon!.BalloonTipClicked += (_, _) => ShowUpdateSettings();
+            _updateTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromHours(6) };
+            _updateTimer.Tick += (_, _) =>
+            {
+                if (_updates.CheckCommand.CanExecute(null))
+                    _updates.CheckCommand.Execute(null);
+            };
+            _updateTimer.Start();
+            _updates.CheckCommand.Execute(null);
 
             // Start monitoring if authenticated
             if (_authService.IsAuthenticated)
@@ -143,6 +165,15 @@ public partial class App : Application
         settingsItem.Click += (_, _) => ShowSettings();
         menu.Items.Add(settingsItem);
 
+        var updatesItem = new Forms.ToolStripMenuItem("Check for updates");
+        updatesItem.Click += (_, _) =>
+        {
+            ShowUpdateSettings();
+            if (_updates?.CheckCommand.CanExecute(null) == true)
+                _updates.CheckCommand.Execute(null);
+        };
+        menu.Items.Add(updatesItem);
+
         menu.Items.Add(new Forms.ToolStripSeparator());
 
         var exitItem = new Forms.ToolStripMenuItem("❌ Exit");
@@ -173,7 +204,10 @@ public partial class App : Application
 
         if (_settingsWindow == null || !_settingsWindow.IsLoaded)
         {
-            var vm = new SettingsViewModel(_authService, _apiService, _monitorService, _settingsService, _settings);
+            var vm = new SettingsViewModel(_authService, _apiService, _monitorService, _settingsService, _settings)
+            {
+                Updates = _updates
+            };
             _settingsWindow = new SettingsWindow(vm);
         }
 
@@ -185,6 +219,12 @@ public partial class App : Application
         _settingsWindow.Topmost = true;
         _settingsWindow.Topmost = false;
         _settingsWindow.Focus();
+    }
+
+    private void ShowUpdateSettings()
+    {
+        ShowSettings();
+        _settingsWindow?.ScrollToUpdates();
     }
 
     private static void PositionNearTray(Window window)
@@ -236,6 +276,9 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _updateTimer?.Stop();
+        _updates?.Dispose();
+        _instanceMutex?.Dispose();
         _monitorService?.Dispose();
         _trayIcon?.Dispose();
         base.OnExit(e);
