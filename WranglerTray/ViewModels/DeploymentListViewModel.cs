@@ -9,7 +9,7 @@ namespace WranglerTray.ViewModels;
 public partial class DeploymentListViewModel : ObservableObject
 {
     private readonly DeploymentMonitorService _monitorService;
-    private readonly SettingsService _settingsService;
+    private readonly Action<AppSettings> _saveSettings;
     private readonly AppSettings _settings;
     private List<Deployment> _allDeployments = [];
 
@@ -42,15 +42,27 @@ public partial class DeploymentListViewModel : ObservableObject
         CloudflareAuthService authService,
         SettingsService settingsService,
         AppSettings settings)
+        : this(monitorService, authService, settings,
+            action => System.Windows.Application.Current?.Dispatcher.Invoke(action),
+            settingsService.Save)
+    {
+    }
+
+    internal DeploymentListViewModel(
+        DeploymentMonitorService monitorService,
+        CloudflareAuthService authService,
+        AppSettings settings,
+        Action<Action> dispatch,
+        Action<AppSettings> saveSettings)
     {
         _monitorService = monitorService;
-        _settingsService = settingsService;
+        _saveSettings = saveSettings;
         _settings = settings;
         IsAuthenticated = authService.IsAuthenticated;
 
         monitorService.DeploymentsUpdated += (_, deployments) =>
         {
-            System.Windows.Application.Current?.Dispatcher.Invoke(() =>
+            dispatch(() =>
             {
                 UpdateDeployments(deployments);
                 LastCheckedText = monitorService.LastChecked?.ToLocalTime().ToString("HH:mm:ss") ?? "Never";
@@ -60,17 +72,17 @@ public partial class DeploymentListViewModel : ObservableObject
 
         monitorService.PollingStateChanged += (_, isPolling) =>
         {
-            System.Windows.Application.Current?.Dispatcher.Invoke(() => IsLoading = isPolling);
+            dispatch(() => IsLoading = isPolling);
         };
 
         monitorService.ErrorOccurred += (_, error) =>
         {
-            System.Windows.Application.Current?.Dispatcher.Invoke(() => ErrorMessage = error);
+            dispatch(() => ErrorMessage = error);
         };
 
         authService.AuthStateChanged += (_, _) =>
         {
-            System.Windows.Application.Current?.Dispatcher.Invoke(() =>
+            dispatch(() =>
                 IsAuthenticated = authService.IsAuthenticated);
         };
 
@@ -123,7 +135,7 @@ public partial class DeploymentListViewModel : ObservableObject
     partial void OnSelectedProjectChanged(string value)
     {
         _settings.LastSelectedProject = value;
-        _settingsService.Save(_settings);
+        _saveSettings(_settings);
         ApplyFilter();
     }
 

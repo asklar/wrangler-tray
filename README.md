@@ -133,7 +133,20 @@ test server-side rejection and rotation. `OnLogin`/`OnRefresh` control custom
 auth outcomes; `PauseNextRequest` provides an explicit start/release barrier for
 race scenarios without sleeps.
 
-These are service-level integration tests, not WPF UI automation or an emulator
+`MonitoringRegressionTests` also exercises the real deployment-list view model
+on a test-only STA dispatcher. Its injected settings-save callback rejects writes;
+the tests never construct `WranglerTray.App` or show windows. Paused HTTP responses
+make logout, Stop, and account-switch races reproducible without sleeps.
+
+The monitoring regressions assert desired behavior and intentionally expose
+failures in the current product. Run them separately from the existing controls:
+
+```powershell
+dotnet test .\WranglerTray.Tests\WranglerTray.Tests.csproj --filter "Category!=MonitoringRegression"
+dotnet test .\WranglerTray.Tests\WranglerTray.Tests.csproj --filter "Category=MonitoringRegression"
+```
+
+These are integration tests, not WPF UI automation or an emulator
 of all Cloudflare behavior. They do not execute the real CLI process runner,
 exercise browser OAuth, or establish that the fixtures match future API changes.
 The existing monitoring issues identified in the codebase review remain separate
