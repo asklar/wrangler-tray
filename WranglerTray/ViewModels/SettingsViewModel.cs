@@ -140,7 +140,8 @@ public partial class SettingsViewModel : ObservableObject
     private async Task InitializeAuthenticatedAsync()
     {
         await RefreshAuthStatusAsync();
-        await LoadAccountsAsync();
+        if (_authService.IsAuthenticated)
+            await LoadAccountsAsync();
     }
 
     /// <summary>
@@ -155,9 +156,11 @@ public partial class SettingsViewModel : ObservableObject
         }
 
         var email = await _apiService.GetUserEmailAsync();
-        AuthStatusText = !string.IsNullOrEmpty(email)
-            ? $"Logged in as {email}"
-            : $"Logged in ({_authService.AuthMode})";
+        AuthStatusText = !_authService.IsAuthenticated
+            ? "Not logged in"
+            : !string.IsNullOrEmpty(email)
+                ? $"Logged in as {email}"
+                : $"Logged in ({_authService.AuthMode})";
     }
 
     [RelayCommand]
@@ -260,6 +263,7 @@ public partial class SettingsViewModel : ObservableObject
         try
         {
             var accounts = await _apiService.GetAccountsAsync();
+            if (!_authService.IsAuthenticated) return;
             Accounts = new ObservableCollection<CfAccount>(accounts);
             SelectedAccount = accounts.FirstOrDefault(a => a.Id == _settings.SelectedAccountId) ?? accounts.FirstOrDefault();
         }

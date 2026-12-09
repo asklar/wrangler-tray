@@ -2,9 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using Tomlyn;
-using Tomlyn.Model;
 using WranglerTray.Models;
 
 namespace WranglerTray.Services;
@@ -13,11 +11,18 @@ public class CloudflareAuthService
 {
     private string? _cachedToken;
     private AuthMode _authMode = AuthMode.None;
+    private readonly object _stateLock = new();
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private readonly string[] _configPaths;
     private readonly Func<Task<WranglerRefreshResult>> _refreshWrangler;
     private readonly Func<Task<bool>> _loginWrangler;
-    private readonly TimeProvider _clock;
     private readonly string _credentialFilePath;
+    private readonly TimeProvider _clock;
+    private int _authRevision;
+    private int _refreshRevision = -1;
+    private int _refreshFailures;
+    private DateTimeOffset _nextRefreshAttempt;
+    private string? _lastRejectedTokenRefreshed;
 
     private static readonly string CredentialTarget = "WranglerTray_ApiToken";
     private static readonly string[] WranglerConfigPaths =
@@ -33,9 +38,8 @@ public class CloudflareAuthService
     ];
 
     public CloudflareAuthService()
-        : this(WranglerConfigPaths,
-            () => Task.FromResult(TryRefreshWranglerToken() ? WranglerRefreshResult.Success : WranglerRefreshResult.Failed),
-            TimeProvider.System, () => RunWranglerLoginAsync(WranglerConfigPaths), CredFilePath)
+        : this(WranglerConfigPaths, TryRefreshWranglerTokenAsync, TimeProvider.System,
+            () => RunWranglerLoginAsync(WranglerConfigPaths), CredFilePath)
     {
     }
 
@@ -53,8 +57,8 @@ public class CloudflareAuthService
         _credentialFilePath = credentialFilePath;
     }
 
-    public AuthMode AuthMode => _authMode;
-    public bool IsAuthenticated => _authMode != AuthMode.None && _cachedToken != null;
+    public AuthMode AuthMode { get { lock (_stateLock) return _authMode; } }
+    public bool IsAuthenticated { get { lock (_stateLock) return _authMode != AuthMode.None; } }
 
     public event EventHandler? AuthStateChanged;
 
@@ -63,35 +67,58 @@ public class CloudflareAuthService
     /// </summary>
     public void TryRestoreAuth(AppSettings settings)
     {
-        _authMode = settings.AuthMode;
-        switch (_authMode)
+        try
+        {
+            RestoreAuth(settings);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            App.LogError("RestoreAuth", ex);
+            SetAuthState(AuthMode.None, null);
+        }
+    }
+
+    private void RestoreAuth(AppSettings settings)
+    {
+        var mode = settings.AuthMode;
+        string? token = null;
+        switch (mode)
         {
             case AuthMode.WranglerLogin:
-                _cachedToken = ReadWranglerToken();
+                var config = ReadWranglerConfigRaw();
+                token = config.Token;
+                if (token == null && !config.HasRefreshToken)
+                    mode = AuthMode.None;
                 break;
             case AuthMode.ApiToken:
-                _cachedToken = ReadCredentialManager();
+                token = ReadCredentialManager();
+                if (token == null)
+                    mode = AuthMode.None;
+                break;
+            default:
+                mode = AuthMode.None;
                 break;
         }
 
         // Auto-detect an existing wrangler login if no saved auth. Only trust it
         // when a refresh token is present, so the access token can be renewed later.
-        if (_cachedToken == null && _authMode != AuthMode.ApiToken)
+        if (mode == AuthMode.None && settings.AuthMode != AuthMode.ApiToken)
         {
-            var (_, _, hasRefresh) = ReadWranglerConfigRaw();
-            if (hasRefresh)
+            var config = ReadWranglerConfigRaw();
+            if (config.HasRefreshToken)
             {
-                _cachedToken = ReadWranglerToken();
-                if (_cachedToken != null)
-                {
-                    _authMode = AuthMode.WranglerLogin;
-                    settings.AuthMode = AuthMode.WranglerLogin;
-                }
+                token = config.Token;
+                mode = AuthMode.WranglerLogin;
+                settings.AuthMode = mode;
             }
         }
 
-        if (_cachedToken == null)
-            _authMode = AuthMode.None;
+        lock (_stateLock)
+        {
+            _cachedToken = token;
+            _authMode = mode;
+            _authRevision++;
+        }
     }
 
     /// <summary>
@@ -211,11 +238,10 @@ public class CloudflareAuthService
         {
             if (!await _loginWrangler()) return false;
 
-            var token = ReadWranglerToken();
-            if (token == null) return false;
+            var (token, expiry, _) = ReadWranglerConfigRaw();
+            if (token == null || expiry <= _clock.GetUtcNow()) return false;
 
-            _cachedToken = token;
-            _authMode = AuthMode.WranglerLogin;
+            SetAuthState(AuthMode.WranglerLogin, token);
             AuthStateChanged?.Invoke(this, EventArgs.Empty);
             return true;
         }
@@ -227,33 +253,28 @@ public class CloudflareAuthService
 
     private static async Task<bool> RunWranglerLoginAsync(string[] configPaths)
     {
+        var lastWrites = configPaths.ToDictionary(
+            p => p,
+            p => File.Exists(p) ? File.GetLastWriteTimeUtc(p) : DateTime.MinValue);
+
         var psi = CmdPsi("wrangler", "login", redirect: false);
         psi.UseShellExecute = true;
         psi.CreateNoWindow = false;
         using var proc = Process.Start(psi);
         if (proc == null) return false;
 
-        // Record the config timestamps before login so we can detect changes
-        var lastWrites = configPaths.ToDictionary(
-            p => p,
-            p => File.Exists(p) ? File.GetLastWriteTimeUtc(p) : DateTime.MinValue);
-
-        // Poll for any config file to be written/updated (up to 5 minutes)
+        // Poll for any config file to be written/updated (up to 5 minutes).
         var timeout = TimeSpan.FromMinutes(5);
         var start = DateTime.UtcNow;
         while (DateTime.UtcNow - start < timeout)
         {
             await Task.Delay(1000);
-
-            if (proc.HasExited)
-                break;
-
-            if (lastWrites.Any(kv => File.Exists(kv.Key) &&
-                File.GetLastWriteTimeUtc(kv.Key) > kv.Value))
+            if (proc.HasExited ||
+                lastWrites.Any(kv => File.Exists(kv.Key) && File.GetLastWriteTimeUtc(kv.Key) > kv.Value))
                 break;
         }
 
-        // Give wrangler a moment to finish writing, then kill if still running
+        // cmd.exe can remain running after Wrangler has written its credentials.
         if (!proc.HasExited)
         {
             await Task.Delay(2000);
@@ -271,51 +292,109 @@ public class CloudflareAuthService
     public void SetApiToken(string token)
     {
         WriteCredentialManager(token);
-        _cachedToken = token;
-        _authMode = AuthMode.ApiToken;
+        SetAuthState(AuthMode.ApiToken, token);
         AuthStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
-    /// Get the current access token for API calls.
+    /// Read shared Wrangler credentials before each request. Only invoke the CLI
+    /// after actual expiry or a rejected token, never merely to check login state.
     /// </summary>
-    public string? GetAccessToken()
+    public async Task<string?> GetAccessTokenAsync(string? rejectedToken = null)
     {
-        return _cachedToken;
-    }
-
-    /// <summary>
-    /// Refresh the cached token from disk if using wrangler login.
-    /// Call this once before a batch of API calls, not on every request.
-    /// </summary>
-    public void RefreshTokenIfNeeded()
-    {
-        if (_authMode == AuthMode.WranglerLogin)
+        await _refreshGate.WaitAsync();
+        try
         {
-            var fresh = ReadWranglerToken();
-            if (fresh != null) _cachedToken = fresh;
+            int revision;
+            string? cachedToken;
+            lock (_stateLock)
+            {
+                if (_authMode != AuthMode.WranglerLogin)
+                    return _cachedToken;
+                revision = _authRevision;
+                cachedToken = _cachedToken;
+            }
+
+            var config = ReadWranglerConfigRaw();
+            if (_refreshRevision != revision || config.Token != cachedToken)
+            {
+                _refreshRevision = revision;
+                _refreshFailures = 0;
+                _nextRefreshAttempt = DateTimeOffset.MinValue;
+                _lastRejectedTokenRefreshed = null;
+            }
+
+            if (!TryCacheToken(revision, config.Token))
+                return null;
+
+            bool rejected = rejectedToken != null && rejectedToken == config.Token;
+            if (IsTokenValid(config) && (!rejected || rejectedToken == _lastRejectedTokenRefreshed))
+                return config.Token;
+
+            if (!config.HasRefreshToken)
+            {
+                MarkAuthLost(revision);
+                return null;
+            }
+
+            if (_clock.GetUtcNow() < _nextRefreshAttempt)
+                throw new InvalidOperationException(
+                    $"Cloudflare token renewal is temporarily unavailable. Retrying after {_nextRefreshAttempt:u}.");
+
+            _refreshFailures++;
+            var retryDelay = TimeSpan.FromMinutes(
+                Math.Min(15, Math.Pow(2, Math.Min(_refreshFailures - 1, 4))));
+            _nextRefreshAttempt = _clock.GetUtcNow() + retryDelay;
+            var result = await _refreshWrangler();
+            var fresh = ReadWranglerConfigRaw();
+            if (!TryCacheToken(revision, fresh.Token))
+                return null;
+
+            if (IsTokenValid(fresh) && (result == WranglerRefreshResult.Success || fresh.Token != config.Token))
+            {
+                _refreshFailures = 0;
+                _nextRefreshAttempt = DateTimeOffset.MinValue;
+                _lastRejectedTokenRefreshed = rejectedToken;
+                return fresh.Token;
+            }
+
+            if (result == WranglerRefreshResult.LoginRequired || !fresh.HasRefreshToken)
+            {
+                MarkAuthLost(revision);
+                return null;
+            }
+
+            _nextRefreshAttempt = _clock.GetUtcNow() + retryDelay;
+            throw new InvalidOperationException(
+                $"Cloudflare token renewal failed. Check your connection and Wrangler installation. Retrying after {_nextRefreshAttempt:u}.");
+        }
+        finally
+        {
+            _refreshGate.Release();
         }
     }
 
-    /// <summary>
-    /// Force a wrangler token refresh (used when an API call returns 401).
-    /// Runs `wrangler whoami`, which makes wrangler renew its OAuth token using
-    /// the stored refresh token, then reloads the token from disk. Returns true
-    /// only if a currently-valid token is now cached.
-    /// </summary>
-    public async Task<bool> ForceRefreshTokenAsync()
+    private bool IsTokenValid((string? Token, DateTimeOffset? Expiry, bool HasRefreshToken) config)
+        => config.Token != null && (config.Expiry == null || config.Expiry > _clock.GetUtcNow());
+
+    private bool TryCacheToken(int revision, string? token)
     {
-        if (_authMode != AuthMode.WranglerLogin) return false;
-
-        await Task.Run(() => RefreshWranglerToken());
-
-        var (fresh, expiry, _) = ReadWranglerConfigRaw();
-        if (fresh != null && (expiry == null || expiry > _clock.GetUtcNow().UtcDateTime))
+        lock (_stateLock)
         {
-            _cachedToken = fresh;
+            if (_authRevision != revision) return false;
+            _cachedToken = token;
             return true;
         }
-        return false;
+    }
+
+    private void SetAuthState(AuthMode mode, string? token)
+    {
+        lock (_stateLock)
+        {
+            _cachedToken = token;
+            _authMode = mode;
+            _authRevision++;
+        }
     }
 
     /// <summary>
@@ -323,108 +402,135 @@ public class CloudflareAuthService
     /// without deleting stored credentials, and notify listeners so the UI can
     /// prompt the user to log in again.
     /// </summary>
-    public void MarkAuthLost()
+    public void MarkAuthLost(string rejectedToken)
     {
-        if (_authMode == AuthMode.None && _cachedToken == null) return;
-        _cachedToken = null;
-        _authMode = AuthMode.None;
+        lock (_stateLock)
+        {
+            if (_cachedToken != rejectedToken || _authMode == AuthMode.None) return;
+            _cachedToken = null;
+            _authMode = AuthMode.None;
+            _authRevision++;
+        }
+        AuthStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void MarkAuthLost(int revision)
+    {
+        lock (_stateLock)
+        {
+            if (_authRevision != revision || _authMode == AuthMode.None) return;
+            _cachedToken = null;
+            _authMode = AuthMode.None;
+            _authRevision++;
+        }
         AuthStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void Logout()
     {
-        if (_authMode == AuthMode.ApiToken)
+        if (AuthMode == AuthMode.ApiToken)
             DeleteCredentialManager();
 
-        _cachedToken = null;
-        _authMode = AuthMode.None;
+        SetAuthState(AuthMode.None, null);
         AuthStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     #region Wrangler Token Reading
 
-    private string? FindWranglerConfigPath()
-    {
-        return _configPaths.FirstOrDefault(File.Exists);
-    }
-
     /// <summary>
     /// Read the wrangler OAuth config from disk without side effects.
     /// </summary>
-    private (string? Token, DateTime? Expiry, bool HasRefreshToken) ReadWranglerConfigRaw()
+    private (string? Token, DateTimeOffset? Expiry, bool HasRefreshToken) ReadWranglerConfigRaw()
     {
         try
         {
-            var configPath = FindWranglerConfigPath();
+            var configPath = _configPaths.FirstOrDefault(File.Exists);
             if (configPath == null) return (null, null, false);
 
-            var model = Toml.ToModel(File.ReadAllText(configPath));
+            var document = Toml.Parse(File.ReadAllText(configPath));
+            if (document.HasErrors)
+                throw new InvalidDataException("Wrangler's credential file contains invalid TOML.");
+            var model = Toml.ToModel(document);
 
             string? token = model.TryGetValue("oauth_token", out var t) ? t?.ToString() : null;
 
-            DateTime? expiry = null;
+            DateTimeOffset? expiry = null;
             if (model.TryGetValue("expiration_time", out var e) &&
-                DateTime.TryParse(e?.ToString(), null,
-                    System.Globalization.DateTimeStyles.RoundtripKind, out var exp))
+                DateTimeOffset.TryParse(e?.ToString(), System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal, out var exp))
                 expiry = exp;
+            else if (model.ContainsKey("expiration_time"))
+                throw new InvalidDataException("Wrangler's token expiration_time is invalid.");
 
             bool hasRefresh = model.TryGetValue("refresh_token", out var r) &&
                 !string.IsNullOrWhiteSpace(r?.ToString());
 
-            return (token, expiry, hasRefresh);
+            return (string.IsNullOrWhiteSpace(token) ? null : token, expiry, hasRefresh);
         }
-        catch
+        catch (FileNotFoundException)
+        {
+            return (null, null, false);
+        }
+        catch (DirectoryNotFoundException)
         {
             return (null, null, false);
         }
     }
 
     /// <summary>
-    /// Read the wrangler OAuth token, refreshing via the wrangler CLI if it is
-    /// expired (or about to expire). If refresh fails, the current (possibly
-    /// expired) token is still returned so the caller stays "logged in" and can
-    /// recover via an on-demand refresh when an API call returns 401.
-    /// </summary>
-    private string? ReadWranglerToken()
-    {
-        var (token, expiry, _) = ReadWranglerConfigRaw();
-        if (token == null) return null;
-
-        // Refresh proactively if within a minute of expiry.
-        if (expiry.HasValue && expiry.Value <= _clock.GetUtcNow().UtcDateTime.AddMinutes(1))
-        {
-            if (RefreshWranglerToken())
-            {
-                var (fresh, _, _) = ReadWranglerConfigRaw();
-                if (fresh != null) return fresh;
-            }
-        }
-
-        return token;
-    }
-
-    private bool RefreshWranglerToken()
-        => _refreshWrangler().GetAwaiter().GetResult() == WranglerRefreshResult.Success;
-
-    /// <summary>
     /// Run a trivial wrangler command to force token refresh.
     /// Wrangler auto-refreshes its OAuth token when it detects expiry.
     /// </summary>
-    private static bool TryRefreshWranglerToken()
+    private static async Task<WranglerRefreshResult> TryRefreshWranglerTokenAsync()
     {
         try
         {
-            using var proc = Process.Start(CmdPsi("wrangler", "whoami"));
-            if (proc == null) return false;
-            proc.StandardOutput.ReadToEnd();
-            proc.StandardError.ReadToEnd();
-            proc.WaitForExit(30000);
-            return proc.ExitCode == 0;
+            var psi = CmdPsi("wrangler", "whoami");
+            psi.Environment["CI"] = "true";
+            psi.Environment["WRANGLER_SEND_METRICS"] = "false";
+            using var proc = Process.Start(psi);
+            if (proc == null) return WranglerRefreshResult.Failed;
+
+            // Drain both streams concurrently so a full pipe cannot hang renewal.
+            var stdout = proc.StandardOutput.ReadToEndAsync();
+            var stderr = proc.StandardError.ReadToEndAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try
+            {
+                await proc.WaitForExitAsync(timeout.Token);
+                await Task.WhenAll(stdout, stderr).WaitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                if (!proc.HasExited)
+                    proc.Kill(entireProcessTree: true);
+                return WranglerRefreshResult.Failed;
+            }
+
+            // Do not retain or log CLI output: it may contain credential details.
+            return ClassifyRefreshResult(proc.ExitCode, stdout.Result, stderr.Result);
         }
-        catch
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            return false;
+            return WranglerRefreshResult.Failed;
         }
+    }
+
+    internal static WranglerRefreshResult ClassifyRefreshResult(int exitCode, string stdout, string stderr)
+    {
+        // whoami can report a logged-out session with exit code zero.
+        string[] loginRequiredMessages =
+        [
+            "invalid_grant",
+            "You are not authenticated. Please run `wrangler login`.",
+            "Your auth token has expired and could not be refreshed, and the environment is non-interactive."
+        ];
+        if (loginRequiredMessages.Any(message =>
+            stdout.Contains(message, StringComparison.OrdinalIgnoreCase) ||
+            stderr.Contains(message, StringComparison.OrdinalIgnoreCase)))
+            return WranglerRefreshResult.LoginRequired;
+
+        return exitCode == 0 ? WranglerRefreshResult.Success : WranglerRefreshResult.Failed;
     }
 
     #endregion
