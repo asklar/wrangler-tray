@@ -17,12 +17,17 @@ public class CloudflareApiService
     };
 
     public CloudflareApiService(CloudflareAuthService authService)
-    {
-        _authService = authService;
-        _httpClient = new HttpClient
+        : this(authService, new HttpClient
         {
             BaseAddress = new Uri("https://api.cloudflare.com/client/v4/")
-        };
+        })
+    {
+    }
+
+    internal CloudflareApiService(CloudflareAuthService authService, HttpClient httpClient)
+    {
+        _authService = authService;
+        _httpClient = httpClient;
     }
 
     public async Task<List<CfAccount>> GetAccountsAsync()
