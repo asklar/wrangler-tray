@@ -59,7 +59,9 @@ PowerShell to be permitted by your device's policy.
 
 2. **Left-click the tray icon** → **Sign in with Cloudflare** to open your browser
    and approve read-only access. The sign-in action is available directly in the
-   deployment window whenever you are signed out.
+   deployment window whenever you are signed out. After successful browser
+   sign-in from the deployment window or Settings, the deployment flyout reopens
+   once. Background credential renewal does not reopen it.
 
 3. Alternatively, open **Settings** and paste a Cloudflare API token with read
    permissions for Workers and Pages.

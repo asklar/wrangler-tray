@@ -131,6 +131,8 @@ public partial class DeploymentListViewModel : ObservableObject, IDisposable
             _settings.AuthMode = AuthMode.CloudflareOAuth;
             _saveSettings(_settings);
             _monitorService.Start();
+            if (!_disposed)
+                SignInCompleted?.Invoke(this, EventArgs.Empty);
         }
         catch (OperationCanceledException)
         {
@@ -226,6 +228,7 @@ public partial class DeploymentListViewModel : ObservableObject, IDisposable
     }
 
     public event EventHandler? OpenSettingsRequested;
+    public event EventHandler? SignInCompleted;
 
     [RelayCommand]
     private void OpenSettings()

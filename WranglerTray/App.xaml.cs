@@ -189,6 +189,7 @@ public partial class App : Application
         {
             var vm = new DeploymentListViewModel(_monitorService, _authService, _settingsService, _settings);
             vm.OpenSettingsRequested += (_, _) => ShowSettings();
+            vm.SignInCompleted += (_, _) => ShowDeploymentList();
             _deploymentWindow = new DeploymentListWindow(vm);
         }
 
@@ -208,6 +209,7 @@ public partial class App : Application
             {
                 Updates = _updates
             };
+            vm.SignInCompleted += (_, _) => ShowDeploymentList();
             _settingsWindow = new SettingsWindow(vm);
         }
 

@@ -10,6 +10,33 @@ namespace WranglerTray.Tests;
 public sealed class SettingsAuthenticationTests
 {
     [Fact]
+    public Task BrowserSignInRequestsReopeningTheFlyoutOnceButBackgroundAuthDoesNot()
+        => StaDispatcher.RunAsync(async dispatch =>
+        {
+            using var app = new AppTestHarness(loggedIn: false);
+            app.Cloudflare.AcceptToken(app.OAuth.LoginAccessToken);
+            using var vm = new SettingsViewModel(app.Auth, app.Api, app.Monitor, app.Settings, dispatch, _ => { });
+            int signInCompletions = 0;
+            vm.SignInCompleted += (_, _) =>
+            {
+                Assert.True(vm.IsAuthenticated);
+                Assert.Equal(AuthMode.CloudflareOAuth, app.Settings.AuthMode);
+                signInCompletions++;
+            };
+
+            await vm.LoginCommand.ExecuteAsync(null);
+            Assert.Equal(1, signInCompletions);
+
+            await app.Auth.GetAccessTokenAsync(app.OAuth.LoginAccessToken);
+            app.Auth.TryRestoreAuth(app.Settings);
+            app.Auth.SetApiToken("replacement-api-token");
+            await vm.LogoutCommand.ExecuteAsync(null);
+
+            Assert.Equal(1, app.OAuth.RefreshCalls);
+            Assert.Equal(1, signInCompletions);
+        });
+
+    [Fact]
     public Task ApiTokenWithNoAccessibleAccountsIsNotCommitted()
         => StaDispatcher.RunAsync(async dispatch =>
         {
@@ -151,7 +178,9 @@ public sealed class SettingsAuthenticationTests
         using var app = new AppTestHarness(loggedIn: false);
         app.OAuth.OnAuthorize = (_, _, _) => throw new InvalidOperationException("Callback port is in use.");
         int saves = 0;
+        int signInCompletions = 0;
         using var vm = new SettingsViewModel(app.Auth, app.Api, app.Monitor, app.Settings, dispatch, _ => saves++);
+        vm.SignInCompleted += (_, _) => signInCompletions++;
         await vm.LoginCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Contains("Callback port is in use", vm.AuthStatusText);
         Assert.False(vm.IsBusy);
@@ -159,6 +188,7 @@ public sealed class SettingsAuthenticationTests
         Assert.Equal(0, saves);
         Assert.Empty(app.Cloudflare.Requests);
         Assert.False(File.Exists(app.OAuth.OAuthPath));
+        Assert.Equal(0, signInCompletions);
     });
 
     [Theory]
@@ -176,7 +206,9 @@ public sealed class SettingsAuthenticationTests
             return never.Task.WaitAsync(cancellation);
         };
         int saves = 0;
+        int signInCompletions = 0;
         using var vm = new SettingsViewModel(app.Auth, app.Api, app.Monitor, app.Settings, dispatch, _ => saves++);
+        vm.SignInCompleted += (_, _) => signInCompletions++;
         var login = vm.LoginCommand.ExecuteAsync(null);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         if (closeWindow) vm.Dispose();
@@ -188,5 +220,6 @@ public sealed class SettingsAuthenticationTests
         Assert.Equal(0, saves);
         Assert.Empty(app.OAuth.Requests);
         Assert.False(File.Exists(app.OAuth.OAuthPath));
+        Assert.Equal(0, signInCompletions);
     });
 }
