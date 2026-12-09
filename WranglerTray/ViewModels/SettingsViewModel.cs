@@ -173,17 +173,29 @@ public partial class SettingsViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand(CanExecute = nameof(CanAuthenticate))]
-    private async Task SaveApiTokenAsync()
+    private async Task SaveApiTokenAsync(CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(ApiTokenInput)) return;
         IsBusy = true;
         AuthStatusText = "Verifying API token...";
+        string token = ApiTokenInput.Trim();
+        int revision = _authService.SessionRevision;
         try
         {
-            _authService.SetApiToken(ApiTokenInput.Trim());
-            await _apiService.GetAccountsAsync();
-            if (_disposed || !_authService.IsAuthenticated) return;
+            var accounts = await _apiService.GetAccountsForTokenAsync(token, cancellationToken);
+            if (_disposed || revision != _authService.SessionRevision) return;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (accounts.Count == 0)
+                throw new InvalidOperationException("The token does not provide access to any Cloudflare accounts.");
+            if (ApiTokenInput.Trim() != token)
+            {
+                AuthStatusText = "The token changed. Save it again to verify.";
+                return;
+            }
+            _authService.SetApiToken(token);
+            revision = _authService.SessionRevision;
             _settings.AuthMode = AuthMode.ApiToken;
+            _settings.SelectedAccountId = accounts.FirstOrDefault(account => account.Id == _settings.SelectedAccountId)?.Id ?? accounts[0].Id;
             _saveSettings(_settings);
             ApiTokenInput = string.Empty;
             _monitorService.Start();
@@ -191,7 +203,8 @@ public partial class SettingsViewModel : ObservableObject, IDisposable
         catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or System.IO.IOException or
             UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or OperationCanceledException)
         {
-            if (!_disposed) AuthStatusText = $"Could not verify the API token: {ex.Message}";
+            if (!_disposed && revision == _authService.SessionRevision)
+                AuthStatusText = $"Could not verify the API token: {ex.Message}";
             return;
         }
         finally
@@ -311,6 +324,7 @@ public partial class SettingsViewModel : ObservableObject, IDisposable
     {
         _disposed = true;
         LoginCommand.Cancel();
+        SaveApiTokenCommand.Cancel();
         _authService.AuthStateChanged -= OnAuthStateChanged;
     }
 }

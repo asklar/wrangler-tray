@@ -84,6 +84,9 @@ Logout clears local credentials immediately and attempts to revoke the OAuth
 refresh token. If revocation cannot reach Cloudflare, Settings says so and directs
 the user to Connected Applications. A late login or renewal cannot restore a
 signed-out session or overwrite a newer session.
+API-token submissions are verified before credentials are saved or the app reports
+being signed in. Failed or cancelled verification leaves the token entry available
+for retry; closing Settings cancels pending verification.
 API tokens are not automatically renewed; an HTTP
 401 requires a replacement token. HTTP 403 (insufficient permissions) does not
 trigger renewal or logout.
@@ -178,6 +181,12 @@ last-good rows, and the error remains visible until a poll completes without
 errors. Changing accounts or authentication sessions discards the old monitoring
 baseline; the new account's first load is quiet. A successful empty first load
 still establishes a baseline, so later deployments can notify normally.
+At the start of a session, the saved account preference is checked against the
+complete, paginated list of accessible accounts. If that preference belongs to a
+previous identity, monitoring uses an accessible account without requiring Settings.
+An explicit account switch that is no longer accessible reports an error instead
+of silently monitoring a different account. Account resolution is cached until the
+session or selection changes, rather than repeated on every poll.
 
 ## Manual App Smoke Test
 

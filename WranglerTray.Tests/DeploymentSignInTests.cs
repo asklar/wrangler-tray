@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using System.Net;
 using WranglerTray.Models;
 using WranglerTray.Tests.Mocks;
 using WranglerTray.ViewModels;
@@ -11,6 +12,37 @@ namespace WranglerTray.Tests;
 
 public sealed class DeploymentSignInTests
 {
+    [Theory]
+    [InlineData("account-a")]
+    [InlineData("previous-account")]
+    public Task SignInUsesAnAccessibleAccountEvenWhenTheSavedSelectionBelongsToAnOldIdentity(string savedAccount)
+        => StaDispatcher.RunAsync(async dispatch =>
+        {
+            using var app = new AppTestHarness(loggedIn: false);
+            app.Settings.SelectedAccountId = savedAccount;
+            app.Cloudflare.AcceptToken(app.OAuth.LoginAccessToken);
+            app.Cloudflare.FailNext("accounts/previous-account/workers/scripts", HttpStatusCode.Forbidden);
+            app.Cloudflare.FailNext("accounts/previous-account/pages/projects", HttpStatusCode.Forbidden);
+            using var vm = new DeploymentListViewModel(app.Monitor, app.Auth, app.Settings, dispatch, _ => { });
+            var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool started = false;
+            app.Monitor.PollingStateChanged += (_, _) =>
+            {
+                if (app.Monitor.IsPolling) started = true;
+                else if (started) finished.TrySetResult();
+            };
+
+            await vm.SignInCommand.ExecuteAsync(null);
+            await finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.True(vm.IsAuthenticated);
+            Assert.Equal(2, vm.Deployments.Count);
+            Assert.All(vm.Deployments, deployment => Assert.Contains("/account-a/", deployment.DashboardUrl));
+            Assert.Contains(app.Cloudflare.Requests, request => request.Path == "accounts");
+            Assert.DoesNotContain(app.Cloudflare.Requests, request => request.Path.StartsWith("accounts/previous-account/"));
+            Assert.Empty(app.Errors);
+        });
+
     [Fact]
     public Task SignedOutWindowSignsInDirectlyAndSwitchesToDeploymentsWithoutOpeningSettings()
         => StaDispatcher.RunAsync(async dispatch =>

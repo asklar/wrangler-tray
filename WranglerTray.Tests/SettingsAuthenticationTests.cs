@@ -1,12 +1,125 @@
 using WranglerTray.Models;
 using WranglerTray.Tests.Mocks;
 using WranglerTray.ViewModels;
+using System.Net;
+using System.Text.Json.Nodes;
 using Xunit;
 
 namespace WranglerTray.Tests;
 
 public sealed class SettingsAuthenticationTests
 {
+    [Fact]
+    public Task ApiTokenWithNoAccessibleAccountsIsNotCommitted()
+        => StaDispatcher.RunAsync(async dispatch =>
+        {
+            using var app = new AppTestHarness(loggedIn: false);
+            app.Cloudflare.AcceptToken("candidate-token");
+            app.Cloudflare.SetResult("accounts", new JsonArray());
+            using var vm = new SettingsViewModel(app.Auth, app.Api, app.Monitor, app.Settings, dispatch,
+                _ => throw new InvalidOperationException("An unusable token must not save settings."));
+            vm.ApiTokenInput = "candidate-token";
+            await vm.SaveApiTokenCommand.ExecuteAsync(null);
+            Assert.False(app.Auth.IsAuthenticated);
+            Assert.False(File.Exists(app.OAuth.CredentialPath));
+            Assert.Contains("does not provide access", vm.AuthStatusText);
+            Assert.True(vm.SaveApiTokenCommand.CanExecute(null));
+        });
+
+    [Fact]
+    public Task LateApiTokenVerificationCannotReplaceANewerSession()
+        => StaDispatcher.RunAsync(async dispatch =>
+        {
+            using var app = new AppTestHarness(loggedIn: false);
+            app.Cloudflare.AcceptToken("candidate-token");
+            using var pause = app.Cloudflare.PauseNextRequest("accounts");
+            int saves = 0;
+            using var vm = new SettingsViewModel(app.Auth, app.Api, app.Monitor, app.Settings, dispatch, _ => saves++);
+            vm.ApiTokenInput = "candidate-token";
+            var submission = vm.SaveApiTokenCommand.ExecuteAsync(null);
+            await pause.WaitForStartAsync();
+            app.Auth.SetApiToken("replacement-token");
+            app.Settings.AuthMode = AuthMode.ApiToken;
+            app.Settings.SelectedAccountId = "replacement-account";
+            pause.Release();
+            await submission.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("replacement-token", await app.Auth.GetAccessTokenAsync());
+            Assert.Equal("replacement-account", app.Settings.SelectedAccountId);
+            Assert.Equal(0, saves);
+            Assert.Equal("candidate-token", vm.ApiTokenInput);
+        });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task FailedApiTokenVerificationRemainsSignedOutAndRetryable(bool networkFailure)
+        => StaDispatcher.RunAsync(async dispatch =>
+        {
+            using var app = new AppTestHarness(loggedIn: false);
+            app.Cloudflare.AcceptToken("candidate-token");
+            if (networkFailure) app.Cloudflare.ThrowNext("accounts", new HttpRequestException("Simulated network outage."));
+            else app.Cloudflare.FailNext("accounts", HttpStatusCode.ServiceUnavailable);
+            int saves = 0;
+            using var vm = new SettingsViewModel(app.Auth, app.Api, app.Monitor, app.Settings, dispatch, _ => saves++);
+            vm.ApiTokenInput = "candidate-token";
+
+            await vm.SaveApiTokenCommand.ExecuteAsync(null);
+
+            Assert.False(vm.IsAuthenticated);
+            Assert.False(app.Auth.IsAuthenticated);
+            Assert.Equal(AuthMode.None, app.Settings.AuthMode);
+            Assert.False(File.Exists(app.OAuth.CredentialPath));
+            Assert.Equal(0, saves);
+            Assert.Equal("candidate-token", vm.ApiTokenInput);
+            Assert.Contains("Could not verify", vm.AuthStatusText);
+            Assert.True(vm.SaveApiTokenCommand.CanExecute(null));
+            Assert.Empty(app.OAuth.Requests);
+        });
+
+    [Fact]
+    public Task ApiTokenIsNotCommittedUntilVerificationCompletes()
+        => StaDispatcher.RunAsync(async dispatch =>
+        {
+            using var app = new AppTestHarness(loggedIn: false);
+            app.Cloudflare.AcceptToken("candidate-token");
+            using var pause = app.Cloudflare.PauseNextRequest("accounts");
+            using var vm = new SettingsViewModel(app.Auth, app.Api, app.Monitor, app.Settings, dispatch, _ => { });
+            vm.ApiTokenInput = "candidate-token";
+            var submission = vm.SaveApiTokenCommand.ExecuteAsync(null);
+            await pause.WaitForStartAsync();
+            Assert.False(app.Auth.IsAuthenticated);
+            Assert.False(File.Exists(app.OAuth.CredentialPath));
+
+            pause.Release();
+            await submission.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.True(app.Auth.IsAuthenticated);
+            Assert.Equal(AuthMode.ApiToken, app.Settings.AuthMode);
+            Assert.True(File.Exists(app.OAuth.CredentialPath));
+            Assert.Empty(vm.ApiTokenInput);
+        });
+
+    [Fact]
+    public Task ClosingSettingsDuringApiTokenVerificationDoesNotCreateASession()
+        => StaDispatcher.RunAsync(async dispatch =>
+        {
+            using var app = new AppTestHarness(loggedIn: false);
+            app.Cloudflare.AcceptToken("candidate-token");
+            using var pause = app.Cloudflare.PauseNextRequest("accounts");
+            int saves = 0;
+            using var vm = new SettingsViewModel(app.Auth, app.Api, app.Monitor, app.Settings, dispatch, _ => saves++);
+            vm.ApiTokenInput = "candidate-token";
+            var submission = vm.SaveApiTokenCommand.ExecuteAsync(null);
+            await pause.WaitForStartAsync();
+            vm.Dispose();
+            pause.Release();
+            await submission.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(app.Auth.IsAuthenticated);
+            Assert.Equal(AuthMode.None, app.Settings.AuthMode);
+            Assert.False(File.Exists(app.OAuth.CredentialPath));
+            Assert.Equal(0, saves);
+        });
+
     [Fact]
     public Task LateLogoutRevocationCannotClearANewerSessionsSettings()
         => StaDispatcher.RunAsync(async dispatch =>

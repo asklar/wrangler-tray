@@ -13,7 +13,8 @@ public class DeploymentMonitorService : IDisposable
     private readonly object _stateLock = new();
     private Dictionary<DeploymentType, Dictionary<string, DeploymentScope>> _categories = new();
     private PollContext? _activePoll;
-    private string? _discoveredAccountId;
+    private string? _resolvedAccountId;
+    private bool _allowAccountFallback = true;
     private bool _disposed;
 
     public event EventHandler<List<Deployment>>? DeploymentsUpdated;
@@ -74,12 +75,14 @@ public class DeploymentMonitorService : IDisposable
     {
         PollContext poll;
         string? accountId;
+        bool allowAccountFallback;
         Dictionary<DeploymentType, Dictionary<string, DeploymentScope>> categories;
         lock (_stateLock)
         {
             if (_disposed || _activePoll != null || !_authService.IsAuthenticated) return;
             poll = new PollContext(_settings.SelectedAccountId);
-            accountId = poll.SelectedAccountId ?? _discoveredAccountId;
+            accountId = _resolvedAccountId;
+            allowAccountFallback = _allowAccountFallback;
             _activePoll = poll;
             categories = new(_categories);
         }
@@ -95,12 +98,15 @@ public class DeploymentMonitorService : IDisposable
                 if (!IsCurrent(poll)) return;
                 if (accounts.Count == 0)
                     throw new InvalidOperationException("No Cloudflare accounts found.");
-                accountId = accounts[0].Id;
+                var preferred = accounts.FirstOrDefault(account => account.Id == poll.SelectedAccountId);
+                if (preferred == null && poll.SelectedAccountId != null && !allowAccountFallback)
+                    throw new InvalidOperationException("The selected Cloudflare account is no longer accessible. Choose another account in Settings.");
+                accountId = preferred?.Id ?? accounts[0].Id;
                 lock (_stateLock)
                 {
                     if (!IsCurrent(poll)) return;
                     // Discovery must not overwrite an explicit account choice.
-                    _discoveredAccountId = accountId;
+                    _resolvedAccountId = accountId;
                 }
             }
 
@@ -265,12 +271,13 @@ public class DeploymentMonitorService : IDisposable
                 _authService.IsAuthenticated && poll.SelectedAccountId == _settings.SelectedAccountId;
     }
 
-    private void Reset()
+    private void Reset(bool allowAccountFallback = true)
     {
         lock (_stateLock)
         {
             _activePoll = null;
-            _discoveredAccountId = null;
+            _resolvedAccountId = null;
+            _allowAccountFallback = allowAccountFallback;
             _categories = new();
             CurrentDeployments = [];
             LastChecked = null;
@@ -289,7 +296,7 @@ public class DeploymentMonitorService : IDisposable
 
     private void OnSelectedAccountChanged(object? sender, EventArgs args)
     {
-        Reset();
+        Reset(allowAccountFallback: false);
         if (_timer != null)
             _ = PollAsync();
     }

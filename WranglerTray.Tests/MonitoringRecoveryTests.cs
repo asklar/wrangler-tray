@@ -10,6 +10,52 @@ namespace WranglerTray.Tests;
 [Trait("Category", "MonitoringRegression")]
 public sealed class MonitoringRecoveryTests
 {
+    [Fact]
+    public async Task ExplicitlySelectingAnInaccessibleAccountDoesNotSilentlyPollADifferentAccount()
+    {
+        using var app = new AppTestHarness();
+        await app.Monitor.PollAsync();
+        app.Settings.SelectedAccountId = "inaccessible-account";
+        int requestsBefore = app.Cloudflare.Requests.Count;
+
+        await app.Monitor.PollAsync();
+
+        Assert.Empty(app.Monitor.CurrentDeployments);
+        Assert.Contains("no longer accessible", Assert.Single(app.Errors));
+        Assert.All(app.Cloudflare.Requests.Skip(requestsBefore), request => Assert.Equal("accounts", request.Path));
+        Assert.Empty(app.Notifications);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SavedAccountOnALaterPageIsValidatedAndCachedForSubsequentPolls(bool missingTotalPages)
+    {
+        using var app = new AppTestHarness();
+        app.Settings.SelectedAccountId = "account-a";
+        var accounts = new JsonArray();
+        for (int i = 0; i < 50; i++)
+            accounts.Add(new JsonObject { ["id"] = $"other-{i}", ["name"] = $"Other {i}" });
+        accounts.Add(app.Cloudflare.GetResult("accounts")[0]!.DeepClone());
+        app.Cloudflare.SetResult("accounts", accounts);
+        if (missingTotalPages)
+            app.Cloudflare.RespondNext("accounts", new JsonObject
+            {
+                ["success"] = true,
+                ["result"] = new JsonArray(accounts.Take(50).Select(account => account!.DeepClone()).ToArray()),
+                ["result_info"] = new JsonObject { ["page"] = 1, ["per_page"] = 50, ["total_count"] = 51 }
+            }.ToJsonString());
+
+        await app.Monitor.PollAsync();
+        await app.Monitor.PollAsync();
+
+        Assert.Equal(2, app.Monitor.CurrentDeployments.Count);
+        Assert.All(app.Monitor.CurrentDeployments, deployment => Assert.Contains("/account-a/", deployment.DashboardUrl));
+        Assert.Equal(2, app.Cloudflare.Requests.Count(request => request.Path == "accounts"));
+        Assert.Contains(app.Cloudflare.Requests, request => request.Path == "accounts" && request.Query.Contains("page=2"));
+        Assert.Empty(app.Errors);
+    }
+
     private const string Workers = "accounts/account-a/workers/scripts";
     private const string WorkerDeployments = Workers + "/worker-a/deployments";
     private const string Projects = "accounts/account-a/pages/projects";
@@ -239,6 +285,11 @@ public sealed class MonitoringRecoveryTests
 
     private static void CopyAccount(AppTestHarness app, string accountId)
     {
+        var accounts = app.Cloudflare.GetResult("accounts").AsArray();
+        var account = accounts[0]!.DeepClone();
+        account["id"] = accountId;
+        accounts.Add(account);
+        app.Cloudflare.SetResult("accounts", accounts);
         foreach (var path in new[] { Workers, WorkerDeployments, Projects, PagesDeployments })
             app.Cloudflare.SetResult(path.Replace("account-a", accountId), app.Cloudflare.GetResult(path));
     }

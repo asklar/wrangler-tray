@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.IO;
 using System.Text.Json;
 using WranglerTray.Models;
 
@@ -30,8 +31,49 @@ public class CloudflareApiService
         _httpClient = httpClient;
     }
 
-    public async Task<List<CfAccount>> GetAccountsAsync()
-        => (await GetAsync<CloudflareResponse<List<CfAccount>>>("accounts?per_page=50"))?.Result ?? [];
+    public Task<List<CfAccount>> GetAccountsAsync()
+        => ReadAccountsAsync(path => GetAsync<CloudflareResponse<List<CfAccount>>>(path));
+
+    public Task<List<CfAccount>> GetAccountsForTokenAsync(string token, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(token);
+        if (token.Any(char.IsWhiteSpace))
+            throw new InvalidOperationException("Paste only the API token, without spaces or line breaks.");
+        return ReadAccountsAsync(async path =>
+        {
+            using var response = await SendOnceAsync(path, token, cancellationToken);
+            response.EnsureSuccessStatusCode();
+            var json = await response.Content.ReadAsStringAsync(cancellationToken);
+            return JsonSerializer.Deserialize<CloudflareResponse<List<CfAccount>>>(json, JsonOptions);
+        });
+    }
+
+    private static async Task<List<CfAccount>> ReadAccountsAsync(
+        Func<string, Task<CloudflareResponse<List<CfAccount>>?>> fetch)
+    {
+        var accounts = new List<CfAccount>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (int page = 1; ; page++)
+        {
+            string path = "accounts?per_page=50" + (page == 1 ? "" : $"&page={page}");
+            var response = await fetch(path);
+            if (response is not { Success: true, Result: { } batch })
+                throw new InvalidDataException("Cloudflare did not return a valid account list.");
+            int previousCount = accounts.Count;
+            foreach (var account in batch)
+            {
+                if (string.IsNullOrWhiteSpace(account.Id))
+                    throw new InvalidDataException("Cloudflare returned an account without an ID.");
+                if (seen.Add(account.Id)) accounts.Add(account);
+            }
+            var info = response.ResultInfo;
+            bool more = info?.TotalPages > 0 ? page < info.TotalPages :
+                info?.TotalCount > 0 ? accounts.Count < info.TotalCount : batch.Count == 50;
+            if (!more) return accounts;
+            if (previousCount == accounts.Count)
+                throw new InvalidDataException("Cloudflare account pagination did not advance.");
+        }
+    }
 
     /// <summary>
     /// Get the signed-in user's email (identity). Returns null if unavailable
@@ -130,10 +172,10 @@ public class CloudflareApiService
         return response;
     }
 
-    private async Task<HttpResponseMessage> SendOnceAsync(string path, string token)
+    private async Task<HttpResponseMessage> SendOnceAsync(string path, string token, CancellationToken cancellationToken = default)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        return await _httpClient.SendAsync(request);
+        return await _httpClient.SendAsync(request, cancellationToken);
     }
 }
