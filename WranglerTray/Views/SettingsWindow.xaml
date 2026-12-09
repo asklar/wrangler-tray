@@ -104,72 +104,8 @@
             <TextBlock Text="⚙️ Settings" FontSize="20" FontWeight="Bold" Foreground="#cdd6f4" Margin="0,0,0,4"/>
 
             <!-- Auth Status -->
-            <TextBlock Text="{Binding AuthStatusText}" Foreground="#a6adc8" FontSize="12" Margin="0,0,0,12"/>
-
-            <!-- Wrangler Environment -->
-            <TextBlock Style="{StaticResource SectionHeader}" Text="🔧 Wrangler CLI"/>
-
-            <TextBlock Foreground="#a6adc8" FontSize="12" Text="⏳ Checking for wrangler…"
-                       Visibility="{Binding IsCheckingEnvironment, Converter={StaticResource BoolToVis}}"/>
-
-            <StackPanel Visibility="{Binding IsWranglerInstalled, Converter={StaticResource BoolToVis}}">
-                <TextBlock Foreground="#a6e3a1" FontSize="12">
-                    <Run Text="✅ Wrangler installed:"/>
-                    <Run Text="{Binding WranglerVersion, Mode=OneWay}"/>
-                </TextBlock>
-            </StackPanel>
-
-            <!-- Wrangler not installed (only after the check completes) -->
-            <StackPanel>
-                <StackPanel.Style>
-                    <Style TargetType="StackPanel">
-                        <Setter Property="Visibility" Value="Collapsed"/>
-                        <Style.Triggers>
-                            <MultiDataTrigger>
-                                <MultiDataTrigger.Conditions>
-                                    <Condition Binding="{Binding IsCheckingEnvironment}" Value="False"/>
-                                    <Condition Binding="{Binding IsWranglerInstalled}" Value="False"/>
-                                </MultiDataTrigger.Conditions>
-                                <Setter Property="Visibility" Value="Visible"/>
-                            </MultiDataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </StackPanel.Style>
-
-                <TextBlock Foreground="#f9e2af" FontSize="12" TextWrapping="Wrap"
-                           Text="⚠️ Wrangler is not installed. It's required for browser-based Cloudflare login."/>
-
-                <!-- Can install via npm -->
-                <StackPanel Visibility="{Binding IsNpmInstalled, Converter={StaticResource BoolToVis}}" Margin="0,8,0,0">
-                    <Button Content="📦 Install Wrangler (npm install -g wrangler)"
-                            Command="{Binding InstallWranglerCommand}" 
-                            Style="{StaticResource ActionButton}"
-                            IsEnabled="{Binding IsInstallingWrangler, Converter={StaticResource BoolToVis}, ConverterParameter=Invert}"
-                            HorizontalAlignment="Left"/>
-                    <TextBlock Text="{Binding InstallStatusMessage}" Foreground="#a6adc8" 
-                               FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                </StackPanel>
-
-                <!-- Neither npm nor wrangler -->
-                <StackPanel>
-                    <StackPanel.Style>
-                        <Style TargetType="StackPanel">
-                            <Setter Property="Visibility" Value="Collapsed"/>
-                            <Style.Triggers>
-                                <MultiDataTrigger>
-                                    <MultiDataTrigger.Conditions>
-                                        <Condition Binding="{Binding IsWranglerInstalled}" Value="False"/>
-                                        <Condition Binding="{Binding IsNpmInstalled}" Value="False"/>
-                                    </MultiDataTrigger.Conditions>
-                                    <Setter Property="Visibility" Value="Visible"/>
-                                </MultiDataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </StackPanel.Style>
-                    <TextBlock Foreground="#f38ba8" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"
-                               Text="Node.js/npm is not installed. Install Node.js from https://nodejs.org to enable wrangler login, or use an API token below."/>
-                </StackPanel>
-            </StackPanel>
+            <TextBlock Text="{Binding AuthStatusText}" Foreground="#a6adc8" FontSize="12"
+                       Margin="0,0,0,12" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
 
             <!-- Login options: shown only when NOT authenticated -->
             <StackPanel>
@@ -186,13 +122,15 @@
 
                 <TextBlock Style="{StaticResource SectionHeader}" Text="🔑 Authentication"/>
 
-                <!-- Wrangler Login option -->
+                <!-- Browser sign-in -->
                 <StackPanel Margin="0,0,0,8">
-                    <Button Content="🌐 Login with Wrangler (opens browser)" 
-                            Command="{Binding LoginWithWranglerCommand}"
+                    <Button Content="Sign in with Cloudflare"
+                            Command="{Binding LoginCommand}"
                             Style="{StaticResource ActionButton}"
-                            IsEnabled="{Binding IsWranglerInstalled}"
                             HorizontalAlignment="Left"/>
+                    <Button Content="Cancel sign-in" Command="{Binding LoginCancelCommand}"
+                            Style="{StaticResource ActionButton}" HorizontalAlignment="Left"
+                            Visibility="{Binding LoginCommand.IsRunning, Converter={StaticResource BoolToVis}}"/>
                 </StackPanel>
 
                 <!-- API Token option -->

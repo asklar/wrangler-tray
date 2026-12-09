@@ -9,7 +9,7 @@ internal sealed class AppTestHarness : IDisposable
     private readonly HttpClient _client;
 
     public ManualTimeProvider Clock { get; } = new();
-    public MockWranglerAuth Wrangler { get; }
+    public MockCloudflareOAuth OAuth { get; }
     public MockCloudflareBackend Cloudflare { get; }
     public AppSettings Settings { get; }
     public CloudflareAuthService Auth { get; }
@@ -20,15 +20,15 @@ internal sealed class AppTestHarness : IDisposable
 
     public AppTestHarness(bool loggedIn = true)
     {
-        Wrangler = new MockWranglerAuth(Clock);
+        OAuth = new MockCloudflareOAuth(Clock);
         Cloudflare = new MockCloudflareBackend(Clock);
-        Settings = new AppSettings { AuthMode = loggedIn ? AuthMode.WranglerLogin : AuthMode.None };
+        Settings = new AppSettings { AuthMode = loggedIn ? AuthMode.CloudflareOAuth : AuthMode.None };
         if (loggedIn)
         {
-            Wrangler.WriteCredentials("initial-token", Clock.GetUtcNow().AddHours(1));
+            OAuth.WriteCredentials("initial-token", Clock.GetUtcNow().AddHours(1));
             Cloudflare.AcceptToken("initial-token", Clock.GetUtcNow().AddHours(1));
         }
-        Auth = Wrangler.CreateAuthService(Settings.AuthMode);
+        Auth = OAuth.CreateAuthService(Settings.AuthMode);
         _client = Cloudflare.CreateClient();
         Api = new CloudflareApiService(Auth, _client);
         var notifications = new NotificationService(Settings,
@@ -42,6 +42,6 @@ internal sealed class AppTestHarness : IDisposable
         Monitor.Dispose();
         _client.Dispose();
         Cloudflare.Dispose();
-        Wrangler.Dispose();
+        OAuth.Dispose();
     }
 }

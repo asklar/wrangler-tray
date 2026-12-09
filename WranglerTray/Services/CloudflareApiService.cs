@@ -90,7 +90,7 @@ public class CloudflareApiService
     }
 
     /// <summary>
-    /// Send a GET request. If it returns 401 while using wrangler login, force a
+    /// Send a GET request. If it returns 401 while using OAuth, force a
     /// token refresh and retry once; if it still fails, mark auth as lost so the
     /// UI prompts for re-login.
     /// </summary>
@@ -104,7 +104,7 @@ public class CloudflareApiService
         if (response.StatusCode != HttpStatusCode.Unauthorized)
             return response;
 
-        if (_authService.AuthMode == AuthMode.WranglerLogin)
+        if (_authService.AuthMode == AuthMode.CloudflareOAuth)
         {
             string? fresh;
             try

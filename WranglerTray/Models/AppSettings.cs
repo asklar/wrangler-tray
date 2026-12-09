@@ -6,7 +6,8 @@ public enum AuthMode
 {
     None,
     WranglerLogin,
-    ApiToken
+    ApiToken,
+    CloudflareOAuth
 }
 
 public class AppSettings

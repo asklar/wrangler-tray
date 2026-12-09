@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Net.Http;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WranglerTray.Models;
@@ -6,12 +7,15 @@ using WranglerTray.Services;
 
 namespace WranglerTray.ViewModels;
 
-public partial class DeploymentListViewModel : ObservableObject
+public partial class DeploymentListViewModel : ObservableObject, IDisposable
 {
     private readonly DeploymentMonitorService _monitorService;
+    private readonly CloudflareAuthService _authService;
+    private readonly Action<Action> _dispatch;
     private readonly Action<AppSettings> _saveSettings;
     private readonly AppSettings _settings;
     private List<Deployment> _allDeployments = [];
+    private bool _disposed;
 
     [ObservableProperty]
     private ObservableCollection<Deployment> _deployments = [];
@@ -35,7 +39,11 @@ public partial class DeploymentListViewModel : ObservableObject
     private string? _errorMessage;
 
     [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SignInCommand))]
     private bool _isAuthenticated;
+
+    [ObservableProperty]
+    private string? _signInError;
 
     public DeploymentListViewModel(
         DeploymentMonitorService monitorService,
@@ -56,45 +64,18 @@ public partial class DeploymentListViewModel : ObservableObject
         Action<AppSettings> saveSettings)
     {
         _monitorService = monitorService;
+        _authService = authService;
+        _dispatch = dispatch;
         _saveSettings = saveSettings;
         _settings = settings;
         IsAuthenticated = authService.IsAuthenticated;
         IsLoading = monitorService.IsPolling;
 
-        monitorService.DeploymentsUpdated += (_, deployments) =>
-        {
-            dispatch(() =>
-            {
-                if (!ReferenceEquals(deployments, monitorService.CurrentDeployments)) return;
-                UpdateDeployments(deployments);
-                LastCheckedText = monitorService.LastChecked?.ToLocalTime().ToString("HH:mm:ss") ?? "Never";
-                ErrorMessage = monitorService.LastError;
-            });
-        };
-
-        monitorService.PollingStateChanged += (_, _) =>
-        {
-            dispatch(() => IsLoading = monitorService.IsPolling);
-        };
-
-        monitorService.ErrorOccurred += (_, _) =>
-        {
-            dispatch(() => ErrorMessage = monitorService.LastError);
-        };
-
-        monitorService.MonitoringReset += (_, _) => dispatch(() =>
-        {
-            UpdateDeployments(monitorService.CurrentDeployments);
-            LastCheckedText = monitorService.LastChecked?.ToLocalTime().ToString("HH:mm:ss") ?? "Never";
-            ErrorMessage = monitorService.LastError;
-            IsLoading = monitorService.IsPolling;
-        });
-
-        authService.AuthStateChanged += (_, _) =>
-        {
-            dispatch(() =>
-                IsAuthenticated = authService.IsAuthenticated);
-        };
+        monitorService.DeploymentsUpdated += OnDeploymentsUpdated;
+        monitorService.PollingStateChanged += OnPollingStateChanged;
+        monitorService.ErrorOccurred += OnErrorOccurred;
+        monitorService.MonitoringReset += OnMonitoringReset;
+        authService.AuthStateChanged += OnAuthStateChanged;
 
         // Load existing data
         if (monitorService.CurrentDeployments.Count > 0)
@@ -103,6 +84,67 @@ public partial class DeploymentListViewModel : ObservableObject
             LastCheckedText = monitorService.LastChecked?.ToLocalTime().ToString("HH:mm:ss") ?? "Never";
         }
         ErrorMessage = monitorService.LastError;
+    }
+
+    private void OnDeploymentsUpdated(object? sender, List<Deployment> deployments)
+        => _dispatch(() =>
+        {
+            if (_disposed || !ReferenceEquals(deployments, _monitorService.CurrentDeployments)) return;
+            UpdateDeployments(deployments);
+            LastCheckedText = _monitorService.LastChecked?.ToLocalTime().ToString("HH:mm:ss") ?? "Never";
+            ErrorMessage = _monitorService.LastError;
+        });
+
+    private void OnPollingStateChanged(object? sender, bool isPolling)
+        => _dispatch(() => { if (!_disposed) IsLoading = _monitorService.IsPolling; });
+
+    private void OnErrorOccurred(object? sender, string error)
+        => _dispatch(() => { if (!_disposed) ErrorMessage = _monitorService.LastError; });
+
+    private void OnMonitoringReset(object? sender, EventArgs e)
+        => _dispatch(() =>
+        {
+            if (_disposed) return;
+            UpdateDeployments(_monitorService.CurrentDeployments);
+            LastCheckedText = _monitorService.LastChecked?.ToLocalTime().ToString("HH:mm:ss") ?? "Never";
+            ErrorMessage = _monitorService.LastError;
+            IsLoading = _monitorService.IsPolling;
+        });
+
+    private void OnAuthStateChanged(object? sender, EventArgs e)
+        => _dispatch(() =>
+        {
+            if (_disposed) return;
+            IsAuthenticated = _authService.IsAuthenticated;
+            SignInError = null;
+        });
+
+    private bool CanSignIn() => !IsAuthenticated && !_disposed;
+
+    [RelayCommand(IncludeCancelCommand = true, CanExecute = nameof(CanSignIn))]
+    private async Task SignInAsync(CancellationToken cancellationToken)
+    {
+        SignInError = null;
+        try
+        {
+            if (!await _authService.LoginAsync(cancellationToken)) return;
+            _settings.AuthMode = AuthMode.CloudflareOAuth;
+            _saveSettings(_settings);
+            _monitorService.Start();
+        }
+        catch (OperationCanceledException)
+        {
+            // Return to the sign-in action when the user cancels or closes the window.
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or System.IO.IOException or
+            UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or TimeoutException)
+        {
+            if (!_disposed)
+            {
+                SignInError = $"Could not sign in: {ex.Message}";
+                if (IsAuthenticated) ErrorMessage = SignInError;
+            }
+        }
     }
 
     private void UpdateDeployments(List<Deployment> deployments)
@@ -189,5 +231,16 @@ public partial class DeploymentListViewModel : ObservableObject
     private void OpenSettings()
     {
         OpenSettingsRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        SignInCommand.Cancel();
+        _monitorService.DeploymentsUpdated -= OnDeploymentsUpdated;
+        _monitorService.PollingStateChanged -= OnPollingStateChanged;
+        _monitorService.ErrorOccurred -= OnErrorOccurred;
+        _monitorService.MonitoringReset -= OnMonitoringReset;
+        _authService.AuthStateChanged -= OnAuthStateChanged;
     }
 }

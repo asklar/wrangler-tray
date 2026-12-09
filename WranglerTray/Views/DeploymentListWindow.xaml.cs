@@ -11,6 +11,7 @@ public partial class DeploymentListWindow : Window
     {
         InitializeComponent();
         DataContext = viewModel;
+        Closed += (_, _) => viewModel.Dispose();
     }
 
     protected override void OnDeactivated(EventArgs e)

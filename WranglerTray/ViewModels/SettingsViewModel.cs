@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Net.Http;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WranglerTray.Models;
@@ -6,13 +7,15 @@ using WranglerTray.Services;
 
 namespace WranglerTray.ViewModels;
 
-public partial class SettingsViewModel : ObservableObject
+public partial class SettingsViewModel : ObservableObject, IDisposable
 {
     private readonly CloudflareAuthService _authService;
     private readonly CloudflareApiService _apiService;
     private readonly DeploymentMonitorService _monitorService;
-    private readonly SettingsService _settingsService;
     private readonly AppSettings _settings;
+    private readonly Action<Action> _dispatch;
+    private readonly Action<AppSettings> _saveSettings;
+    private bool _disposed;
 
     [ObservableProperty]
     private bool _isAuthenticated;
@@ -45,24 +48,9 @@ public partial class SettingsViewModel : ObservableObject
     private bool _hideSkippedDeployments;
 
     [ObservableProperty]
-    private bool _isWranglerInstalled;
-
-    [ObservableProperty]
-    private bool _isNpmInstalled;
-
-    [ObservableProperty]
-    private string? _wranglerVersion;
-
-    [ObservableProperty]
-    private bool _isInstallingWrangler;
-
-    [ObservableProperty]
-    private bool _isCheckingEnvironment = true;
-
-    [ObservableProperty]
-    private string? _installStatusMessage;
-
-    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(LoginCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SaveApiTokenCommand))]
+    [NotifyCanExecuteChangedFor(nameof(LogoutCommand))]
     private bool _isBusy;
 
     [ObservableProperty]
@@ -71,250 +59,231 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     private CfAccount? _selectedAccount;
 
-    public SettingsViewModel(
-        CloudflareAuthService authService,
-        CloudflareApiService apiService,
-        DeploymentMonitorService monitorService,
-        SettingsService settingsService,
-        AppSettings settings)
+    public SettingsViewModel(CloudflareAuthService authService, CloudflareApiService apiService,
+        DeploymentMonitorService monitorService, SettingsService settingsService, AppSettings settings)
+        : this(authService, apiService, monitorService, settings,
+            action => System.Windows.Application.Current?.Dispatcher.Invoke(action), settingsService.Save)
+    {
+    }
+
+    internal SettingsViewModel(CloudflareAuthService authService, CloudflareApiService apiService,
+        DeploymentMonitorService monitorService, AppSettings settings, Action<Action> dispatch,
+        Action<AppSettings> saveSettings)
     {
         _authService = authService;
         _apiService = apiService;
         _monitorService = monitorService;
-        _settingsService = settingsService;
         _settings = settings;
-
-        // Load current state
-        IsAuthenticated = authService.IsAuthenticated;
-        AuthMode = authService.AuthMode;
-        AuthStatusText = authService.IsAuthenticated
-            ? $"Logged in ({authService.AuthMode})"
-            : "Not logged in";
-        PollIntervalSeconds = settings.PollIntervalSeconds;
-        StartWithWindows = settings.StartWithWindows;
-        NotifyOnSuccess = settings.NotifyOnSuccess;
-        NotifyOnFailure = settings.NotifyOnFailure;
-        NotifyOnNewDeployment = settings.NotifyOnNewDeployment;
-        HideSkippedDeployments = settings.HideSkippedDeployments;
-
-        // Check wrangler environment on background thread
-        _ = Task.Run(() =>
-        {
-            var env = CloudflareAuthService.CheckEnvironment();
-            System.Windows.Application.Current?.Dispatcher.Invoke(() =>
-            {
-                IsWranglerInstalled = env.IsWranglerInstalled;
-                IsNpmInstalled = env.IsNpmInstalled;
-                WranglerVersion = env.WranglerVersion;
-                IsCheckingEnvironment = false;
-            });
-        });
-
-        authService.AuthStateChanged += (_, _) =>
-        {
-            System.Windows.Application.Current?.Dispatcher.Invoke(() =>
-            {
-                IsAuthenticated = authService.IsAuthenticated;
-                AuthMode = authService.AuthMode;
-                AuthStatusText = authService.IsAuthenticated
-                    ? $"Logged in ({authService.AuthMode})"
-                    : "Not logged in";
-                if (authService.IsAuthenticated)
-                    _ = InitializeAuthenticatedAsync();
-                else
-                {
-                    Accounts.Clear();
-                    SelectedAccount = null;
-                }
-            });
-        };
-
-        // Load identity + accounts if already authenticated
+        _dispatch = dispatch;
+        _saveSettings = saveSettings;
+        _isAuthenticated = authService.IsAuthenticated;
+        _authMode = authService.AuthMode;
+        _authStatusText = _isAuthenticated ? "Signed in with Cloudflare" : "Not logged in";
+        _pollIntervalSeconds = settings.PollIntervalSeconds;
+        _startWithWindows = settings.StartWithWindows;
+        _notifyOnSuccess = settings.NotifyOnSuccess;
+        _notifyOnFailure = settings.NotifyOnFailure;
+        _notifyOnNewDeployment = settings.NotifyOnNewDeployment;
+        _hideSkippedDeployments = settings.HideSkippedDeployments;
+        authService.AuthStateChanged += OnAuthStateChanged;
         if (authService.IsAuthenticated)
             _ = InitializeAuthenticatedAsync();
     }
 
-    /// <summary>
-    /// Populate the logged-in identity and account list once authenticated.
-    /// </summary>
+    private bool CanAuthenticate() => !IsBusy && !_disposed;
+
+    private void OnAuthStateChanged(object? sender, EventArgs e)
+    {
+        _dispatch(() =>
+        {
+            if (_disposed) return;
+            IsAuthenticated = _authService.IsAuthenticated;
+            AuthMode = _authService.AuthMode;
+            AuthStatusText = IsAuthenticated ? "Signed in with Cloudflare" : "Not logged in";
+            if (!IsAuthenticated)
+            {
+                Accounts.Clear();
+                SelectedAccount = null;
+            }
+            else if (!IsBusy)
+            {
+                _ = InitializeAuthenticatedAsync();
+            }
+        });
+    }
+
     private async Task InitializeAuthenticatedAsync()
     {
-        await RefreshAuthStatusAsync();
-        if (_authService.IsAuthenticated)
-            await LoadAccountsAsync();
+        int revision = _authService.SessionRevision;
+        try
+        {
+            var email = await _apiService.GetUserEmailAsync();
+            if (!IsCurrentSession(revision)) return;
+            AuthStatusText = !string.IsNullOrEmpty(email) ? $"Logged in as {email}" :
+                _authService.AuthMode == AuthMode.ApiToken ? "Signed in with an API token" : "Signed in with Cloudflare";
+            var accounts = await _apiService.GetAccountsAsync();
+            if (!IsCurrentSession(revision)) return;
+            Accounts = new(accounts);
+            SelectedAccount = accounts.FirstOrDefault(a => a.Id == _settings.SelectedAccountId) ?? accounts.FirstOrDefault();
+            if (accounts.Count == 0)
+                AuthStatusText = "Signed in, but no accessible Cloudflare accounts were found.";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or System.IO.IOException or
+            UnauthorizedAccessException or OperationCanceledException)
+        {
+            if (IsCurrentSession(revision))
+                AuthStatusText = $"Could not load Cloudflare accounts: {ex.Message}";
+        }
     }
 
-    /// <summary>
-    /// Update the status text to show who we're logged in as.
-    /// </summary>
-    private async Task RefreshAuthStatusAsync()
-    {
-        if (!_authService.IsAuthenticated)
-        {
-            AuthStatusText = "Not logged in";
-            return;
-        }
+    private bool IsCurrentSession(int revision)
+        => !_disposed && _authService.IsAuthenticated && revision == _authService.SessionRevision;
 
-        var email = await _apiService.GetUserEmailAsync();
-        AuthStatusText = !_authService.IsAuthenticated
-            ? "Not logged in"
-            : !string.IsNullOrEmpty(email)
-                ? $"Logged in as {email}"
-                : $"Logged in ({_authService.AuthMode})";
-    }
-
-    [RelayCommand]
-    private async Task InstallWranglerAsync()
-    {
-        IsInstallingWrangler = true;
-        InstallStatusMessage = "Installing wrangler via npm...";
-
-        var (success, output) = await CloudflareAuthService.InstallWranglerAsync();
-
-        if (success)
-        {
-            InstallStatusMessage = "✅ Wrangler installed successfully!";
-            var env = await Task.Run(() => CloudflareAuthService.CheckEnvironment());
-            IsWranglerInstalled = env.IsWranglerInstalled;
-            IsNpmInstalled = env.IsNpmInstalled;
-            WranglerVersion = env.WranglerVersion;
-        }
-        else
-        {
-            InstallStatusMessage = $"❌ Installation failed: {output}";
-        }
-
-        IsInstallingWrangler = false;
-    }
-
-    [RelayCommand]
-    private async Task LoginWithWranglerAsync()
+    [RelayCommand(IncludeCancelCommand = true, CanExecute = nameof(CanAuthenticate))]
+    private async Task LoginAsync(CancellationToken cancellationToken)
     {
         IsBusy = true;
-        AuthStatusText = "Opening browser for Cloudflare login...";
-
-        var success = await _authService.LoginWithWranglerAsync();
-        if (success)
+        AuthStatusText = "Complete Cloudflare sign-in in your browser...";
+        try
         {
-            AuthStatusText = "Verifying token...";
-            var valid = await _apiService.VerifyTokenAsync();
-            if (valid)
+            if (!await _authService.LoginAsync(cancellationToken))
             {
-                _settings.AuthMode = AuthMode.WranglerLogin;
-                _settingsService.Save(_settings);
-                _monitorService.Start();
-                await InitializeAuthenticatedAsync();
+                if (!_disposed) AuthStatusText = "Sign-in was discarded because the session changed.";
+                return;
             }
-            else
-            {
-                AuthStatusText = "Token verification failed";
-                _authService.Logout();
-            }
+            _settings.AuthMode = AuthMode.CloudflareOAuth;
+            _saveSettings(_settings);
+            _monitorService.Start();
         }
-        else
+        catch (OperationCanceledException)
         {
-            AuthStatusText = "Login failed or was cancelled";
+            if (!_disposed) AuthStatusText = "Sign-in cancelled.";
         }
-        IsBusy = false;
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or System.IO.IOException or
+            UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or TimeoutException)
+        {
+            if (!_disposed) AuthStatusText = $"Sign-in failed: {ex.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+        if (!_disposed && _authService.IsAuthenticated)
+            await InitializeAuthenticatedAsync();
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanAuthenticate))]
     private async Task SaveApiTokenAsync()
     {
         if (string.IsNullOrWhiteSpace(ApiTokenInput)) return;
-
         IsBusy = true;
         AuthStatusText = "Verifying API token...";
-
-        _authService.SetApiToken(ApiTokenInput.Trim());
-        var valid = await _apiService.VerifyTokenAsync();
-
-        if (valid)
-        {
-            _settings.AuthMode = AuthMode.ApiToken;
-            _settingsService.Save(_settings);
-            ApiTokenInput = string.Empty;
-            _monitorService.Start();
-            await InitializeAuthenticatedAsync();
-        }
-        else
-        {
-            _authService.Logout();
-            AuthStatusText = "❌ Invalid API token";
-        }
-        IsBusy = false;
-    }
-
-    [RelayCommand]
-    private void Logout()
-    {
-        _authService.Logout();
-        _monitorService.Stop();
-        _settings.AuthMode = AuthMode.None;
-        _settings.SelectedAccountId = null;
-        _settingsService.Save(_settings);
-        Accounts.Clear();
-        SelectedAccount = null;
-        AuthStatusText = "Not logged in";
-    }
-
-    private async Task LoadAccountsAsync()
-    {
         try
         {
-            var accounts = await _apiService.GetAccountsAsync();
-            if (!_authService.IsAuthenticated) return;
-            Accounts = new ObservableCollection<CfAccount>(accounts);
-            SelectedAccount = accounts.FirstOrDefault(a => a.Id == _settings.SelectedAccountId) ?? accounts.FirstOrDefault();
+            _authService.SetApiToken(ApiTokenInput.Trim());
+            await _apiService.GetAccountsAsync();
+            if (_disposed || !_authService.IsAuthenticated) return;
+            _settings.AuthMode = AuthMode.ApiToken;
+            _saveSettings(_settings);
+            ApiTokenInput = string.Empty;
+            _monitorService.Start();
         }
-        catch { }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or System.IO.IOException or
+            UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or OperationCanceledException)
+        {
+            if (!_disposed) AuthStatusText = $"Could not verify the API token: {ex.Message}";
+            return;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+        await InitializeAuthenticatedAsync();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanAuthenticate))]
+    private async Task LogoutAsync()
+    {
+        IsBusy = true;
+        var logout = _authService.LogoutAsync();
+        int revision = _authService.SessionRevision;
+        string? cleanupError = null;
+        try
+        {
+            try
+            {
+                _monitorService.Stop();
+                _settings.AuthMode = AuthMode.None;
+                _settings.SelectedAccountId = null;
+                Accounts.Clear();
+                SelectedAccount = null;
+                _saveSettings(_settings);
+            }
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+            {
+                cleanupError = $"Could not save signed-out settings: {ex.Message}";
+            }
+            try
+            {
+                await logout;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or System.IO.IOException or
+                UnauthorizedAccessException or OperationCanceledException)
+            {
+                cleanupError = $"{cleanupError} Cloudflare access may need revoking under Connected Applications: {ex.Message}".Trim();
+            }
+            if (!_disposed && revision == _authService.SessionRevision)
+                AuthStatusText = cleanupError == null ? "Not logged in" : $"Signed out. {cleanupError}";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     partial void OnSelectedAccountChanged(CfAccount? value)
     {
-        if (value != null)
-        {
-            _settings.SelectedAccountId = value.Id;
-            _settingsService.Save(_settings);
-        }
+        if (value == null) return;
+        _settings.SelectedAccountId = value.Id;
+        _saveSettings(_settings);
     }
 
     partial void OnPollIntervalSecondsChanged(int value)
     {
         _settings.PollIntervalSeconds = value;
         _monitorService.UpdateInterval(value);
-        _settingsService.Save(_settings);
+        _saveSettings(_settings);
     }
 
     partial void OnNotifyOnSuccessChanged(bool value)
     {
         _settings.NotifyOnSuccess = value;
-        _settingsService.Save(_settings);
+        _saveSettings(_settings);
     }
 
     partial void OnNotifyOnFailureChanged(bool value)
     {
         _settings.NotifyOnFailure = value;
-        _settingsService.Save(_settings);
+        _saveSettings(_settings);
     }
 
     partial void OnNotifyOnNewDeploymentChanged(bool value)
     {
         _settings.NotifyOnNewDeployment = value;
-        _settingsService.Save(_settings);
+        _saveSettings(_settings);
     }
 
     partial void OnHideSkippedDeploymentsChanged(bool value)
     {
         _settings.HideSkippedDeployments = value;
-        _settingsService.Save(_settings);
+        _saveSettings(_settings);
         _monitorService.RefreshView();
     }
 
     partial void OnStartWithWindowsChanged(bool value)
     {
         _settings.StartWithWindows = value;
-        _settingsService.Save(_settings);
+        _saveSettings(_settings);
         SetStartupRegistry(value);
     }
 
@@ -325,11 +294,9 @@ public partial class SettingsViewModel : ObservableObject
             using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
                 @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true);
             if (key == null) return;
-
             if (enable)
             {
-                var exePath = Environment.ProcessPath;
-                if (exePath != null)
+                if (Environment.ProcessPath is { } exePath)
                     key.SetValue("WranglerTray", $"\"{exePath}\"");
             }
             else
@@ -338,5 +305,12 @@ public partial class SettingsViewModel : ObservableObject
             }
         }
         catch { }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        LoginCommand.Cancel();
+        _authService.AuthStateChanged -= OnAuthStateChanged;
     }
 }

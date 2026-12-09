@@ -64,6 +64,9 @@
                     <Style TargetType="Button">
                         <Setter Property="Visibility" Value="Visible"/>
                         <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsAuthenticated}" Value="False">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                            </DataTrigger>
                             <DataTrigger Binding="{Binding IsLoading}" Value="True">
                                 <Setter Property="Visibility" Value="Collapsed"/>
                             </DataTrigger>
@@ -106,6 +109,7 @@
 
         <!-- Project tabs -->
         <ListBox Grid.Row="0" Margin="0,36,0,0"
+                 Visibility="{Binding IsAuthenticated, Converter={StaticResource BoolToVis}}"
                  ItemsSource="{Binding ProjectNames}"
                  SelectedItem="{Binding SelectedProject}"
                  Background="Transparent" BorderThickness="0"
@@ -162,10 +166,9 @@
         <!-- Status messages (mutually exclusive, all in Row 1) -->
         <StackPanel Grid.Row="1" VerticalAlignment="Top" Margin="0,20"
                     HorizontalAlignment="Center">
-            <TextBlock Text="Not logged in. Open Settings to connect your Cloudflare account."
-                       Foreground="#a6adc8" TextWrapping="Wrap" TextAlignment="Center">
-                <TextBlock.Style>
-                    <Style TargetType="TextBlock">
+            <StackPanel x:Name="SignedOutPanel" MaxWidth="300">
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
                         <Setter Property="Visibility" Value="Collapsed"/>
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding IsAuthenticated}" Value="False">
@@ -173,8 +176,24 @@
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
-                </TextBlock.Style>
-            </TextBlock>
+                </StackPanel.Style>
+                <TextBlock Text="Sign in to see your Cloudflare deployments."
+                           Foreground="#a6adc8" TextWrapping="Wrap" TextAlignment="Center"/>
+                <Button x:Name="SignInButton" Content="Sign in with Cloudflare"
+                        Command="{Binding SignInCommand}" IsDefault="True"
+                        Background="#89b4fa" Foreground="#1e1e2e" BorderThickness="0"
+                        FontWeight="SemiBold" Padding="16,8" Margin="0,14,0,0"
+                        HorizontalAlignment="Center" Cursor="Hand"/>
+                <TextBlock Text="Finish signing in in your browser." Margin="0,10,0,0"
+                           Foreground="#a6adc8" TextWrapping="Wrap" TextAlignment="Center"
+                           Visibility="{Binding SignInCommand.IsRunning, Converter={StaticResource BoolToVis}}"/>
+                <Button Content="Cancel sign-in" Command="{Binding SignInCancelCommand}"
+                        Background="Transparent" Foreground="#89b4fa" BorderThickness="0"
+                        Padding="12,6" HorizontalAlignment="Center" Cursor="Hand"
+                        Visibility="{Binding SignInCommand.IsRunning, Converter={StaticResource BoolToVis}}"/>
+                <TextBlock Text="{Binding SignInError}" Foreground="#f38ba8" Margin="0,8,0,0"
+                           TextWrapping="Wrap" TextAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
             <TextBlock Text="Checking deployments..." 
                        Foreground="#a6adc8" TextAlignment="Center">
                 <TextBlock.Style>
@@ -213,6 +232,7 @@
 
         <!-- Deployment list -->
         <ListBox Grid.Row="1" ItemsSource="{Binding Deployments}"
+                 Visibility="{Binding IsAuthenticated, Converter={StaticResource BoolToVis}}"
                  Background="Transparent" BorderThickness="0"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                  Margin="0,5"
@@ -388,7 +408,8 @@
                         FontSize="14" Cursor="Hand" Padding="4,0" ToolTip="Exit Wrangler Tray"
                         Margin="4,0,0,0"/>
             </StackPanel>
-            <TextBlock Foreground="#6c7086" FontSize="11" VerticalAlignment="Center">
+            <TextBlock Foreground="#6c7086" FontSize="11" VerticalAlignment="Center"
+                       Visibility="{Binding IsAuthenticated, Converter={StaticResource BoolToVis}}">
                 <Run Text="Last checked: "/>
                 <Run Text="{Binding LastCheckedText, Mode=OneWay}"/>
             </TextBlock>
